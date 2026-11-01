@@ -18,7 +18,7 @@
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
     
     <!-- Custom Style Sheet -->
-    <link rel="stylesheet" href="styles.css?v=sbwk_clean_v4">
+    <link rel="stylesheet" href="styles.css?v=sbwk_clean_v5">
 
     <!-- Essential JS Libraries -->
     <script src="https://cdn.jsdelivr.net/npm/apexcharts" defer></script>
@@ -167,7 +167,7 @@
             <span class="dock-tooltip">แจ้งพฤติกรรม</span>
             <span class="active-dot"></span>
         </button>
-        <button class="dock-item" id="shortcut-at-risk" title="ติดตามนักเรียน">
+        <button class="dock-item" id="shortcut-at-risk" title="ติดตามนักเรียน" onclick="window.location.href='at-risk.html';">
             <i class="fa-solid fa-triangle-exclamation"></i>
             <span class="dock-tooltip">ติดตามเด็ก</span>
             <span class="active-dot"></span>
@@ -276,7 +276,7 @@
                     <span>แจ้งพฤติกรรมนักเรียน</span>
                 </a>
                 <!-- ติดตามนักเรียน (แยกเป็นหัวข้อใหญ่) -->
-                <a href="#" class="menu-item" id="menu-at-risk">
+                <a href="at-risk.html" class="menu-item" id="menu-at-risk">
                     <i class="fa-solid fa-triangle-exclamation"></i>
                     <span>ติดตามนักเรียน</span>
                     <span id="at-risk-badge" class="badge" style="background: var(--color-absent); display: none; padding: 2px 6px; font-size: 10px; margin-left: auto;">0</span>
@@ -543,7 +543,21 @@
 
                 <!-- TAB 3: SCHEDULE -->
                 <div id="room-tab-schedule" class="room-tab-content" style="display:none;">
-                    <div class="table-responsive grid-responsive" style="margin-top: 15px;">
+                    <!-- แถบเลื่อนแนวนอนด้านบนตาราง (Top Scrollbar) -->
+                    <div class="table-top-scrollbar-container" id="room-daily-top-scroll-container" style="display: none; margin-top: 15px;">
+                        <div class="table-top-scrollbar-header">
+                            <span class="table-top-scrollbar-hint"><i class="fa-solid fa-arrows-left-right"></i> แถบเลื่อนวันที่ด้านบนตาราง (Scroll Bar)</span>
+                            <div class="table-top-scrollbar-btns">
+                                <button type="button" class="btn-top-scroll-nav" onclick="scrollDailyTable(-350, 'room-daily-table-wrap')" title="เลื่อนไปทางซ้าย"><i class="fa-solid fa-chevron-left"></i> ย้อนหลัง</button>
+                                <button type="button" class="btn-top-scroll-nav" onclick="scrollDailyTable(350, 'room-daily-table-wrap')" title="เลื่อนไปทางขวา">ถัดไป <i class="fa-solid fa-chevron-right"></i></button>
+                            </div>
+                        </div>
+                        <div class="table-top-scrollbar-wrap" id="room-daily-top-scroll-wrap">
+                            <div class="table-top-scrollbar-inner" id="room-daily-top-scroll-inner"></div>
+                        </div>
+                    </div>
+
+                    <div class="table-responsive grid-responsive" id="room-daily-table-wrap" style="margin-top: 5px;">
                         <table class="grid-table" id="room-daily-grid-table">
                             <!-- Data populated by JS -->
                         </table>
@@ -633,7 +647,22 @@
                         <!-- แท็บ B: เช็คชื่อรายวัน (Daily Attendance Grid) -->
                         <div class="tab-content" id="tab-content-daily" style="padding: 0;">
                             <p class="tab-info-text" id="daily-stats-info-text" style="padding: 15px; margin: 0;"><i class="fa-solid fa-info-circle"></i> ตารางแสดงข้อมูลเฉพาะห้องที่ระบุเท่านั้น กรุณาเลือกห้องเรียนเพื่อดูรายละเอียดแบบรายวัน</p>
-                            <div class="table-responsive grid-responsive">
+                            
+                            <!-- แถบเลื่อนแนวนอนด้านบนตาราง (Top Scrollbar) -->
+                            <div class="table-top-scrollbar-container" id="stats-daily-top-scroll-container" style="display: none;">
+                                <div class="table-top-scrollbar-header">
+                                    <span class="table-top-scrollbar-hint"><i class="fa-solid fa-arrows-left-right"></i> แถบเลื่อนวันที่ด้านบนตาราง (Scroll Bar)</span>
+                                    <div class="table-top-scrollbar-btns">
+                                        <button type="button" class="btn-top-scroll-nav" onclick="scrollDailyTable(-350, 'stats-daily-table-wrap')" title="เลื่อนไปทางซ้าย"><i class="fa-solid fa-chevron-left"></i> ย้อนหลัง</button>
+                                        <button type="button" class="btn-top-scroll-nav" onclick="scrollDailyTable(350, 'stats-daily-table-wrap')" title="เลื่อนไปทางขวา">ถัดไป <i class="fa-solid fa-chevron-right"></i></button>
+                                    </div>
+                                </div>
+                                <div class="table-top-scrollbar-wrap" id="stats-daily-top-scroll-wrap">
+                                    <div class="table-top-scrollbar-inner" id="stats-daily-top-scroll-inner"></div>
+                                </div>
+                            </div>
+
+                            <div class="table-responsive grid-responsive" id="stats-daily-table-wrap">
                                 <table class="grid-table" id="stats-daily-grid-table">
                                     <!-- แสดงผลปฏิทินตารางจาก JS -->
                                 </table>
@@ -1232,8 +1261,8 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 
     <!-- Custom Frontend JavaScript -->
-    <script src="config.js?v=sbwk_v3" charset="utf-8"></script>
+    <script src="config.js?v=sbwk_clean_v29" charset="utf-8"></script>
     <script src="documents.js?v=sbwk_clean" charset="utf-8" defer></script>
-    <script src="app.js?v=sbwk_v3" charset="utf-8" defer></script>
+    <script src="app.js?v=sbwk_clean_v35" charset="utf-8" defer></script>
 </body>
 </html>

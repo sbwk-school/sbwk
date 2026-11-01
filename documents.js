@@ -25,7 +25,7 @@ function generateDocumentHtml(studentInfo, signatureHtml, formattedDate) {
     if (baseDocType.includes('_')) {
         baseDocType = baseDocType.split('_')[0];
     }
-    
+    let content = '';
     if (baseDocType.includes('11') || baseDocType.includes('PK11')) {
         content = getPK11Template(studentInfo, formattedDate);
     } else {

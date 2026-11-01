@@ -3,6 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
     <title>ระบบตรวจระเบียบทรงผม - โรงเรียนซับบอนวิทยาคม</title>
     
     <!-- Preconnect for performance -->
@@ -37,14 +40,14 @@
             top: 0;
             left: 0;
             right: 0;
-            height: 68px;
+            height: 64px;
             background: rgba(255, 255, 255, 0.94);
             backdrop-filter: blur(20px);
             border-bottom: 1px solid var(--border-color, #e2e8f0);
             display: flex;
             align-items: center;
             justify-content: space-between;
-            padding: 0 20px;
+            padding: 0 16px;
             z-index: 1000;
             box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
         }
@@ -52,50 +55,101 @@
         .haircut-nav-brand {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 10px;
             text-decoration: none;
+            min-width: 0;
         }
 
         .haircut-nav-logo {
-            width: 40px;
-            height: 40px;
+            width: 36px;
+            height: 36px;
             object-fit: contain;
+            flex-shrink: 0;
+        }
+
+        .haircut-nav-title {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            overflow: hidden;
         }
 
         .haircut-nav-title h3 {
             margin: 0;
-            font-size: 15px;
+            font-size: 14.5px;
             font-weight: 700;
             color: var(--text-main, #1e293b);
             display: flex;
             align-items: center;
             gap: 6px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .haircut-nav-title p {
             margin: 0;
             font-size: 11px;
             color: var(--text-muted, #64748b);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .nav-back-btn {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
-            padding: 8px 16px;
-            border-radius: 12px;
+            gap: 6px;
+            padding: 7px 14px;
+            border-radius: 10px;
             background: #f1f5f9;
             color: #475569;
             text-decoration: none;
-            font-size: 13px;
-            font-weight: 700;
+            font-size: 12.5px;
+            font-weight: 600;
             border: 1px solid #e2e8f0;
             transition: all 0.2s;
+            white-space: nowrap;
+            flex-shrink: 0;
         }
 
         .nav-back-btn:hover {
             background: #e2e8f0;
             color: #1e293b;
+        }
+
+        .nav-back-text-short {
+            display: none;
+        }
+
+        @media (max-width: 640px) {
+            .haircut-navbar {
+                padding: 0 12px;
+                height: 58px;
+            }
+            .haircut-nav-logo {
+                width: 32px;
+                height: 32px;
+            }
+            .haircut-nav-title h3 {
+                font-size: 13.5px;
+            }
+            .nav-back-btn {
+                padding: 6px 10px;
+                font-size: 11.5px;
+                border-radius: 8px;
+                gap: 4px;
+            }
+            .nav-back-text-full {
+                display: none;
+            }
+            .nav-back-text-short {
+                display: inline;
+            }
+            .haircut-main-wrapper {
+                margin-top: 72px !important;
+                padding: 0 12px !important;
+            }
         }
 
         .haircut-main-wrapper {
@@ -185,7 +239,8 @@
         <div style="display: flex; align-items: center; gap: 10px;">
             <a href="index.html" class="nav-back-btn">
                 <i class="fa-solid fa-arrow-left"></i>
-                <span>กลับระบบหลัก</span>
+                <span class="nav-back-text-full">กลับระบบหลัก</span>
+                <span class="nav-back-text-short">กลับ</span>
             </a>
         </div>
     </header>
@@ -328,15 +383,9 @@
             const el = document.getElementById("loader-overlay");
             if (el) el.style.display = isLoading ? "flex" : "none";
         };
-
-        document.addEventListener("DOMContentLoaded", async () => {
-            if (typeof initHaircutView === 'function') {
-                await initHaircutView();
-            }
-        });
     </script>
 
     <!-- Load standalone logic for haircut -->
-    <script src="haircut.js?v=sbwk_clean" charset="utf-8"></script>
+    <script src="haircut.js?v=20261027_2340_clean" charset="utf-8"></script>
 </body>
 </html>

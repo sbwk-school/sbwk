@@ -16,6 +16,11 @@ let config = {
 // Supabase Instance Getter
 let _supabaseInstance = null;
 function getSupabase() {
+    if (window._supabaseInstance) return window._supabaseInstance;
+    if (window.getSupabase && window.getSupabase !== getSupabase) {
+        const client = window.getSupabase();
+        if (client) return client;
+    }
     if (!_supabaseInstance && typeof window.supabase !== "undefined" && config.supabaseUrl && config.supabaseKey) {
         try {
             _supabaseInstance = window.supabase.createClient(config.supabaseUrl, config.supabaseKey);
@@ -72,6 +77,16 @@ function setLoader(show) {
     }
 }
 
+function escapeHtml(text) {
+    if (text === null || text === undefined) return '';
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
 // Load Students Safe
 async function getStudentsSafe() {
     if (students && students.length > 0) return students;
@@ -80,20 +95,23 @@ async function getStudentsSafe() {
         try {
             const { data } = await db.from('std').select('*').order('grade').order('room').order('no');
             if (data && data.length > 0) {
-                let roomCounters = {};
+                // เก็บรายชื่อนักเรียนทั้งหมดรวม status เพื่อให้ประวัติย้อนหลังแสดงชื่อได้ครบ
                 students = data.map(r => {
-                    let s = {
-                        studentId: r.student_id,
-                        grade: r.grade,
-                        room: r.room,
-                        no: r.no,
-                        fullName: r.full_name,
-                        gender: r.gender || '1'
+                    let g = String(r.grade || '').trim();
+                    let cleanGrade = g.startsWith('ม.') ? g : (g.startsWith('ม') ? `ม.${g.substring(1).trim()}` : (g ? `ม.${g}` : ''));
+                    let roomStr = String(r.room || '').trim();
+                    let realNo = r.no !== undefined && r.no !== null && r.no !== '' ? parseInt(r.no, 10) : '';
+                    let fullName = r.full_name || `${r.prefix || ''}${r.name || ''} ${r.surname || ''}`.trim();
+
+                    return {
+                        studentId: String(r.student_id).trim(),
+                        grade: cleanGrade,
+                        room: roomStr,
+                        no: realNo,
+                        fullName: fullName,
+                        gender: r.gender || '1',
+                        status: String(r.status || '').trim()
                     };
-                    let rKey = `${s.grade}/${s.room}`;
-                    if (!roomCounters[rKey]) roomCounters[rKey] = 1;
-                    s.no = roomCounters[rKey]++;
-                    return s;
                 });
                 return students;
             }
@@ -110,10 +128,15 @@ async function getUsersSafe() {
     const db = getSupabase();
     if (db) {
         try {
-            let { data, error } = await db.from('usr').select('*').order('id');
+            let { data, error } = await db.from('usr').select('*').order('name');
             if (error || !data || data.length === 0) {
-                const fallback = await db.from('users').select('*');
-                data = fallback.data;
+                const fallback = await db.from('usr').select('*');
+                if (!fallback.error && fallback.data && fallback.data.length > 0) {
+                    data = fallback.data;
+                } else {
+                    const fallbackUsers = await db.from('users').select('*');
+                    data = fallbackUsers.data;
+                }
             }
             if (data && data.length > 0) {
                 users = data.map((u, idx) => ({
@@ -175,7 +198,7 @@ async function uploadSignatureToSupabase(dataUrl, folder = 'pk11', filename = ''
         }
         
         const { data: publicData } = db.storage.from('signatures').getPublicUrl(filePath);
-        return (publicData && publicData.publicUrl) ? publicData.publicUrl : dataUrl;
+        return (publicData && publicData.publicUrl) ? `${publicData.publicUrl}?t=${Date.now()}` : dataUrl;
     } catch (err) {
         console.error("uploadSignatureToSupabase error:", err);
         return dataUrl;
@@ -192,14 +215,17 @@ window.openPk11Wizard = function(recordId = null) {
     
     if (recordId) {
         // Edit mode
+        clearPk11Form();
         const record = window.pk11Records.find(r => String(r.id) === String(recordId));
         if (record) {
             document.getElementById('pk11-record-id').value = record.id;
+            let recG = record.gradeRoom ? record.gradeRoom.split('/')[0] : '';
+            let recR = record.gradeRoom ? record.gradeRoom.split('/')[1] : '';
             window.currentPk11Student = {
                 studentId: record.studentId,
                 fullName: record.studentName,
-                grade: record.gradeRoom ? record.gradeRoom.split('/')[0] : '',
-                room: record.gradeRoom ? record.gradeRoom.split('/')[1] : ''
+                grade: recG,
+                room: recR
             };
             
             // Populate Step 1
@@ -212,7 +238,8 @@ window.openPk11Wizard = function(recordId = null) {
             }
             if (dropdown) dropdown.innerHTML = '';
             
-            document.getElementById('pk11-student-name-display').innerText = record.studentName || '-';
+            const grDisplay = record.gradeRoom && record.gradeRoom !== '-' ? ` (${record.gradeRoom})` : '';
+            document.getElementById('pk11-student-name-display').innerText = `${record.studentName || '-'}${grDisplay}`;
             if (displayBadge) displayBadge.classList.remove('hidden');
             
             let dateVal = record.targetDate || record.createdAt || '';
@@ -243,18 +270,26 @@ window.openPk11Wizard = function(recordId = null) {
                 const hrSearch = document.getElementById('pk11-hr-search');
                 const saSearch = document.getElementById('pk11-sa-search');
                 
-                if (hrSelect && record.hrName) {
-                    hrSelect.value = record.hrName;
-                    if(hrNameDisplay) hrNameDisplay.innerText = record.hrName;
+                const hrValidName = (record.hrName && record.hrName !== '-' && record.hrName.trim() !== '') ? record.hrName : '';
+                if (hrSelect && hrValidName) {
+                    hrSelect.value = hrValidName;
+                    if(hrNameDisplay) hrNameDisplay.innerText = hrValidName;
                     if(hrDisplay) hrDisplay.classList.remove('hidden');
                     if(hrSearch) { hrSearch.value = ''; hrSearch.classList.add('hidden'); }
+                } else {
+                    clearTeacherSelection('hr');
                 }
-                if (saSelect && record.saName) {
-                    saSelect.value = record.saName;
-                    if(saNameDisplay) saNameDisplay.innerText = record.saName;
+                
+                const saValidName = (record.saName && record.saName !== '-' && record.saName.trim() !== '') ? record.saName : '';
+                if (saSelect && saValidName) {
+                    saSelect.value = saValidName;
+                    if(saNameDisplay) saNameDisplay.innerText = saValidName;
                     if(saDisplay) saDisplay.classList.remove('hidden');
                     if(saSearch) { saSearch.value = ''; saSearch.classList.add('hidden'); }
+                } else {
+                    clearTeacherSelection('sa');
                 }
+                if (typeof updatePk11StepperUI === 'function') updatePk11StepperUI();
             }, 100);
             
             // Populate Signatures
@@ -276,11 +311,11 @@ window.openPk11Wizard = function(recordId = null) {
             setSig('pk11-sa', record.saSignature);
             
             // Set status
-            const statusVal = record.status || 'อนุญาต';
+            const statusVal = (record.saStatus === 'ไม่อนุญาต' || record.status === 'ไม่อนุญาต') ? 'ไม่อนุญาต' : 'อนุญาต';
             const radio = document.querySelector(`input[name="pk11-sa-status"][value="${statusVal}"]`);
             if (radio) radio.checked = true;
             
-            const hrStatusVal = record.hrStatus || 'เห็นควรอนุญาต';
+            const hrStatusVal = (record.hrStatus === 'ไม่เห็นควรอนุญาต') ? 'ไม่เห็นควรอนุญาต' : 'เห็นควรอนุญาต';
             const hrRadio = document.querySelector(`input[name="pk11-hr-status"][value="${hrStatusVal}"]`);
             if (hrRadio) hrRadio.checked = true;
         }
@@ -296,13 +331,25 @@ window.openPk11Wizard = function(recordId = null) {
         const mm = String(today.getMonth() + 1).padStart(2, '0');
         const dd = String(today.getDate()).padStart(2, '0');
         const dateInput = document.getElementById('pk11-date');
-        dateInput.value = `${yyyy}-${mm}-${dd}`;
-        dateInput.disabled = false;
+        if (dateInput) {
+            dateInput.value = `${yyyy}-${mm}-${dd}`;
+            dateInput.disabled = false;
+        }
         
-        const hh = String(today.getHours()).padStart(2, '0');
-        const min = String(today.getMinutes()).padStart(2, '0');
+        // ปัดนาทีลงให้เป็นหลักสิบ (Math.floor(min / 10) * 10) และจำกัดให้อยู่ในช่วง 08:30 - 15:30
+        const currentH = today.getHours();
+        const currentM = Math.floor(today.getMinutes() / 10) * 10;
+        let totalMin = currentH * 60 + currentM;
+        const minAllowed = 8 * 60 + 30;  // 08:30
+        const maxAllowed = 15 * 60 + 30; // 15:30
+        
+        if (totalMin < minAllowed) totalMin = minAllowed;
+        if (totalMin > maxAllowed) totalMin = maxAllowed;
+        
+        const exitH = String(Math.floor(totalMin / 60)).padStart(2, '0');
+        const exitM = String(totalMin % 60).padStart(2, '0');
         const timeSelect = document.getElementById('pk11-exit-time');
-        if (timeSelect) timeSelect.value = `${hh}:${min}`;
+        if (timeSelect) timeSelect.value = `${exitH}:${exitM}`;
         
         const hrRadio = document.querySelector('input[name="pk11-hr-status"][value="เห็นควรอนุญาต"]');
         if (hrRadio) hrRadio.checked = true;
@@ -316,73 +363,123 @@ window.closePk11Wizard = function() {
     document.getElementById('pk11-list-container').style.display = 'block';
 };
 
+function hasPk11Signature(prefix) {
+    const container = document.getElementById(`${prefix}-signature-preview-container`);
+    const img = document.getElementById(`${prefix}-signature-preview`);
+    if (!container || !img) return false;
+    if (container.style.display === 'none') return false;
+    const src = img.getAttribute('src') || '';
+    return src.length > 10 && (src.startsWith('data:image') || src.startsWith('http') || src.startsWith('blob:') || src.includes('supabase'));
+}
+
+function isStepCompleted(stepIdx) {
+    if (stepIdx === 1) {
+        const reason = document.getElementById('pk11-reason');
+        return window.currentPk11Student != null && (((reason && reason.value.trim() !== '')) || hasPk11Signature('pk11-student'));
+    } else if (stepIdx === 2) {
+        const parentName = document.getElementById('pk11-parent-name');
+        return (parentName && parentName.value.trim() !== '') || hasPk11Signature('pk11-parent');
+    } else if (stepIdx === 3) {
+        const hrSelect = document.getElementById('pk11-hr-select');
+        return (hrSelect && hrSelect.value.trim() !== '' && hrSelect.value.trim() !== '-') || hasPk11Signature('pk11-hr');
+    } else if (stepIdx === 4) {
+        const saSelect = document.getElementById('pk11-sa-select');
+        return (saSelect && saSelect.value.trim() !== '' && saSelect.value.trim() !== '-') || hasPk11Signature('pk11-sa');
+    }
+    return false;
+}
+
+window.updatePk11StepperUI = function(currentStep) {
+    currentStep = currentStep || window.currentPk11Step || 1;
+    let maxCompleted = 0;
+
+    for (let i = 1; i <= totalPk11Steps; i++) {
+        const navItem = document.getElementById(`pk11-nav-step-${i}`);
+        const circle = navItem ? navItem.querySelector('.step-circle') : null;
+        const done = isStepCompleted(i);
+
+        if (done && i > maxCompleted) maxCompleted = i;
+
+        if (navItem && circle) {
+            navItem.classList.remove('active', 'completed');
+            if (i === currentStep) {
+                navItem.classList.add('active');
+                if (done) {
+                    navItem.classList.add('completed');
+                    circle.innerHTML = '<i class="fa-solid fa-check"></i>';
+                } else {
+                    circle.innerText = i;
+                }
+            } else if (done) {
+                navItem.classList.add('completed');
+                circle.innerHTML = '<i class="fa-solid fa-check"></i>';
+            } else {
+                circle.innerText = i;
+            }
+        }
+    }
+
+    const progressEl = document.getElementById('pk11-stepper-progress');
+    if (progressEl) {
+        const effectiveStep = Math.max(currentStep, maxCompleted);
+        const percent = ((effectiveStep - 1) / (totalPk11Steps - 1)) * 100;
+        progressEl.style.width = `${Math.min(Math.max(percent, 0), 100)}%`;
+    }
+};
+
 window.goToPk11Step = function(step) {
     if (step === 'next') step = window.currentPk11Step + 1;
     if (step === 'prev') step = window.currentPk11Step - 1;
     
     if (step < 1 || step > totalPk11Steps) return;
-    
-    // Hide all steps and evaluate completion
-    const isStepCompleted = (stepIdx) => {
-        if (stepIdx === 1) {
-            const reason = document.getElementById('pk11-reason');
-            return window.currentPk11Student != null && reason && reason.value.trim() !== '';
-        } else if (stepIdx === 2) {
-            const sig = document.getElementById('pk11-parent-signature-preview');
-            return sig && sig.src && sig.src.length > 10;
-        } else if (stepIdx === 3) {
-            const sig = document.getElementById('pk11-hr-signature-preview');
-            return sig && sig.src && sig.src.length > 10;
-        } else if (stepIdx === 4) {
-            const sig = document.getElementById('pk11-sa-signature-preview');
-            return sig && sig.src && sig.src.length > 10;
-        }
-        return false;
-    };
 
     for (let i = 1; i <= totalPk11Steps; i++) {
         const stepEl = document.getElementById(`pk11-step-${i}`);
-        if (stepEl) stepEl.style.display = 'none';
-        
-        const navItem = document.getElementById(`pk11-nav-step-${i}`);
-        if (navItem) {
-            navItem.classList.remove('active', 'completed');
-            if (i === step) {
-                navItem.classList.add('active');
-            } else if (isStepCompleted(i)) {
-                navItem.classList.add('completed');
-            }
-        }
+        if (stepEl) stepEl.style.display = (i === step) ? 'block' : 'none';
     }
     
-    // Show current step
-    const currentEl = document.getElementById(`pk11-step-${step}`);
-    if(currentEl) currentEl.style.display = 'block';
     window.currentPk11Step = step;
+    updatePk11StepperUI(step);
     
     // Update buttons
     const prevBtn = document.getElementById('btn-pk11-prev');
     const saveBtn = document.getElementById('btn-pk11-save');
     
-    if(prevBtn) prevBtn.style.display = step === 1 ? 'none' : 'block';
-    if(saveBtn) saveBtn.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> บันทึก';
+    if (prevBtn) prevBtn.style.display = step === 1 ? 'none' : 'block';
+    if (saveBtn) saveBtn.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> บันทึก';
+};
+
+window.clearStudentSelection = function() {
+    window.currentPk11Student = null;
+    const search = document.getElementById('pk11-student-search');
+    const dropdown = document.getElementById('pk11-student-dropdown');
+    const display = document.getElementById('pk11-student-display');
+    const nameDisplay = document.getElementById('pk11-student-name-display');
+    
+    if (search) {
+        search.value = '';
+        search.classList.remove('hidden');
+    }
+    if (dropdown) {
+        dropdown.innerHTML = '';
+        dropdown.style.display = 'none';
+    }
+    if (display) display.classList.add('hidden');
+    if (nameDisplay) nameDisplay.innerText = '-';
+    if (typeof updatePk11StepperUI === 'function') updatePk11StepperUI();
 };
 
 window.clearPk11Form = function() {
-    const inputs = ['pk11-student-search', 'pk11-date', 'pk11-location', 'pk11-exit-time', 'pk11-return-time', 'pk11-reason', 'pk11-student-phone', 'pk11-parent-name', 'pk11-relation', 'pk11-parent-phone', 'pk11-hr-select', 'pk11-sa-select'];
+    clearStudentSelection();
+
+    const inputs = ['pk11-date', 'pk11-location', 'pk11-exit-time', 'pk11-return-time', 'pk11-reason', 'pk11-student-phone', 'pk11-parent-name', 'pk11-relation', 'pk11-parent-phone', 'pk11-hr-select', 'pk11-sa-select'];
     inputs.forEach(id => {
         const el = document.getElementById(id);
         if(el) el.value = '';
     });
     
-    const displayEl = document.getElementById('pk11-student-display');
-    if(displayEl) displayEl.classList.add('hidden');
-    const nameDisplayEl = document.getElementById('pk11-student-name-display');
-    if(nameDisplayEl) nameDisplayEl.innerText = '-';
-    
     // Clear teacher selection
     ['hr', 'sa'].forEach(role => clearTeacherSelection(role));
-    window.currentPk11Student = null;
     
     ['pk11-student', 'pk11-parent', 'pk11-hr', 'pk11-sa'].forEach(id => clearTeacherSignature(id));
     
@@ -400,14 +497,28 @@ window.clearTeacherSelection = function(role) {
     const nameDisplay = document.getElementById(`pk11-${role}-name-display`);
     
     if (select) select.value = '';
-    if (search) { search.value = ''; search.classList.remove('hidden'); }
+    if (search) {
+        search.value = '';
+        search.classList.remove('hidden');
+    }
     if (display) display.classList.add('hidden');
     if (nameDisplay) nameDisplay.innerText = '-';
+    if (typeof updatePk11StepperUI === 'function') updatePk11StepperUI();
 };
 
 window.savePk11Record = async function() {
     if (!window.currentPk11Student) {
         showToast("กรุณาเลือกนักเรียน", "error");
+        goToPk11Step(1);
+        return;
+    }
+    
+    const exitTimeVal = document.getElementById('pk11-exit-time') ? document.getElementById('pk11-exit-time').value.trim() : '';
+    const returnTimeVal = document.getElementById('pk11-return-time') ? document.getElementById('pk11-return-time').value.trim() : '';
+    
+    // ตรวจสอบเวลากลับต้องมากกว่าเวลาออก
+    if (exitTimeVal && returnTimeVal && returnTimeVal <= exitTimeVal) {
+        showToast("เวลากลับต้องมากกว่าเวลาออก", "warning");
         goToPk11Step(1);
         return;
     }
@@ -419,8 +530,8 @@ window.savePk11Record = async function() {
         return (src && (src.startsWith('data:image') || src.startsWith('http'))) ? src : "";
     };
     
-    const recId = document.getElementById('pk11-record-id').value || ("P" + Math.random().toString(36).substring(2, 6).toUpperCase());
-    const targetDateVal = document.getElementById('pk11-date').value || new Date().toISOString().split('T')[0];
+    const recId = document.getElementById('pk11-record-id').value || ("P" + Date.now().toString(36) + Math.random().toString(36).substring(2, 7)).toUpperCase();
+    const targetDateVal = document.getElementById('pk11-date').value || (typeof window.getLocalDateString === 'function' ? window.getLocalDateString() : new Date().toISOString().split('T')[0]);
     
     const hrVal = document.getElementById('pk11-hr-select').value;
     const saVal = document.getElementById('pk11-sa-select').value;
@@ -501,12 +612,18 @@ window.loadPk11Records = async function() {
     }
     try {
         await Promise.all([getStudentsSafe(), getUsersSafe()]);
-        const { data, error } = await db.from('pk11').select('*').order('target_date', { ascending: false });
+        const { data, error } = await db.from('pk11').select('*').order('target_date', { ascending: false }).order('id', { ascending: false });
         if (error) throw error;
         window.pk11Records = (data || []).map(r => {
-            const st = students.find(s => s.studentId === r.student_id);
-            const hrTeacher = users.find(u => u.code === r.hr_name || u.name === r.hr_name);
-            const saTeacher = users.find(u => u.code === r.sa_name || u.name === r.sa_name);
+            const st = students.find(s => String(s.studentId).trim() === String(r.student_id).trim());
+            const hrTeacher = users.find(u => 
+                (u.code && String(u.code).trim() === String(r.hr_name).trim()) || 
+                (u.name && String(u.name).trim() === String(r.hr_name).trim())
+            );
+            const saTeacher = users.find(u => 
+                (u.code && String(u.code).trim() === String(r.sa_name).trim()) || 
+                (u.name && String(u.name).trim() === String(r.sa_name).trim())
+            );
             
             const hasSaSign = !!(r.sa_signature && r.sa_signature.length > 5);
             const hasHrSign = !!(r.hr_signature && r.hr_signature.length > 5);
@@ -528,12 +645,23 @@ window.loadPk11Records = async function() {
                 finalStatus = "รออนุมัติ";
             }
 
+            let grText = '-';
+            if (st) {
+                const g = String(st.grade || '').startsWith('ม.') ? st.grade : (st.grade ? `ม.${st.grade}` : '');
+                grText = st.room ? `${g}/${st.room}` : g;
+            }
+
+            const cleanHrName = hrTeacher ? hrTeacher.name : (r.hr_name && r.hr_name !== '-' ? r.hr_name : '');
+            const cleanSaName = saTeacher ? saTeacher.name : (r.sa_name && r.sa_name !== '-' ? r.sa_name : '');
+            const hrRadioStatus = hrDisapproved ? "ไม่เห็นควรอนุญาต" : "เห็นควรอนุญาต";
+            const saRadioStatus = saDisapproved ? "ไม่อนุญาต" : "อนุญาต";
+
             return {
                 id: r.id,
                 targetDate: r.target_date,
                 studentId: r.student_id,
                 studentName: st ? st.fullName : '-',
-                gradeRoom: st ? `${st.grade}/${st.room}` : '-',
+                gradeRoom: grText,
                 exitTime: r.exit_time,
                 returnTime: r.return_time,
                 location: r.location,
@@ -542,9 +670,10 @@ window.loadPk11Records = async function() {
                 parentName: r.parent_name,
                 relation: r.relation,
                 parentPhone: r.parent_phone,
-                hrName: hrTeacher ? hrTeacher.name : (r.hr_name || '-'),
-                saName: saTeacher ? saTeacher.name : (r.sa_name || '-'),
-                hrStatus: hasHrSign ? (hrApproved ? "เห็นควรอนุญาต" : "ไม่เห็นควรอนุญาต") : (r.hr_status || "รอความเห็น"),
+                hrName: cleanHrName,
+                saName: cleanSaName,
+                hrStatus: hrRadioStatus,
+                saStatus: saRadioStatus,
                 status: finalStatus,
                 studentSignature: r.student_signature,
                 parentSignature: r.parent_signature,
@@ -589,28 +718,36 @@ window.renderPk11List = function() {
             ? `${record.exitTime || '-'} - ${record.returnTime || '-'}`
             : '-';
             
+        const safeId = escapeHtml(record.id);
+        const safeStudentName = escapeHtml(record.studentName || '-');
+        const safeGradeRoom = escapeHtml(record.gradeRoom || '-');
+        const safeDisplayDate = escapeHtml(displayDate);
+        const safeTimeDisplay = escapeHtml(timeDisplay);
+        const safeReason = escapeHtml(record.reason || '-');
+        const safeLocation = escapeHtml(record.location || '-');
+
         tr.innerHTML = `
             <td class="txt-center" style="white-space: nowrap;">
-                <button class="btn btn-sm btn-outline" onclick="previewPk11DocumentDirectly('${record.id}')" title="พิมพ์/ดูเอกสาร ป.ค.11" style="padding: 4px 8px; font-size: 12px; margin-right: 4px; border-radius: 6px; color: #2563eb; border-color: #bfdbfe; background: #eff6ff; cursor: pointer;">
+                <button class="btn btn-sm btn-outline" onclick="previewPk11DocumentDirectly('${safeId}')" title="พิมพ์/ดูเอกสาร ป.ค.11" style="padding: 4px 8px; font-size: 12px; margin-right: 4px; border-radius: 6px; color: #2563eb; border-color: #bfdbfe; background: #eff6ff; cursor: pointer;">
                     <i class="fa-solid fa-print"></i> เอกสาร
                 </button>
-                <button class="btn btn-sm btn-outline" onclick="openPk11Wizard('${record.id}')" title="แก้ไข" style="padding: 4px 8px; font-size: 12px; border-radius: 6px; color: #475569; border-color: #cbd5e1; cursor: pointer;">
+                <button class="btn btn-sm btn-outline" onclick="openPk11Wizard('${safeId}')" title="แก้ไข" style="padding: 4px 8px; font-size: 12px; border-radius: 6px; color: #475569; border-color: #cbd5e1; cursor: pointer;">
                     <i class="fa-solid fa-pen-to-square"></i>
                 </button>
             </td>
             <td class="txt-center">${statusBadge}</td>
             <td style="white-space: nowrap;">
-                <strong>${record.studentName || '-'}</strong>
-                <div style="font-size: 11.5px; color: var(--text-muted);">${record.gradeRoom || '-'}</div>
+                <strong>${safeStudentName}</strong>
+                <div style="font-size: 11.5px; color: var(--text-muted);">${safeGradeRoom}</div>
             </td>
-            <td class="txt-center" style="white-space: nowrap;">${displayDate}</td>
-            <td class="txt-center" style="white-space: nowrap; font-size: 12px;">${timeDisplay}</td>
+            <td class="txt-center" style="white-space: nowrap;">${safeDisplayDate}</td>
+            <td class="txt-center" style="white-space: nowrap; font-size: 12px;">${safeTimeDisplay}</td>
             <td style="max-width: 150px;">
-                <div style="font-size: 13px; font-weight: 500; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${record.reason || '-'}">${record.reason || '-'}</div>
-                <div style="font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${record.location || '-'}"><i class="fa-solid fa-location-dot"></i> ${record.location || '-'}</div>
+                <div style="font-size: 13px; font-weight: 500; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeReason}">${safeReason}</div>
+                <div style="font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeLocation}"><i class="fa-solid fa-location-dot"></i> ${safeLocation}</div>
             </td>
             <td class="txt-center">
-                <button class="delete-btn" onclick="deletePk11Record('${record.id}')" title="ลบรายการ" style="color: #ef4444; background: none; border: none; cursor: pointer; padding: 4px 8px; font-size: 14px;">
+                <button class="delete-btn" onclick="deletePk11Record('${safeId}')" title="ลบรายการ" style="color: #ef4444; background: none; border: none; cursor: pointer; padding: 4px 8px; font-size: 14px;">
                     <i class="fa-solid fa-trash-can"></i>
                 </button>
             </td>
@@ -619,11 +756,37 @@ window.renderPk11List = function() {
     });
 };
 
-window.deletePk11Record = async function(id) {
-    if (!confirm("คุณแน่ใจหรือไม่ว่าต้องการลบรายการขออนุญาตออกนอกบริเวณโรงเรียนนี้? (การดำเนินการนี้ไม่สามารถยกเลิกได้)")) {
-        return;
+window.deletePk11Record = function(id) {
+    const runDelete = async () => {
+        if (!confirm("คุณแน่ใจหรือไม่ว่าต้องการลบรายการขออนุญาตออกนอกบริเวณโรงเรียนนี้? (การดำเนินการนี้ไม่สามารถยกเลิกได้)")) {
+            return;
+        }
+        setLoader(true);
+        const db = getSupabase();
+        if (db) {
+            try {
+                const { error } = await db.from('pk11').delete().eq('id', id);
+                if (error) throw error;
+                showToast("ลบรายการสำเร็จ ⚡", "success");
+                await loadPk11Records();
+            } catch (err) {
+                console.error("Supabase delete PK11 error:", err);
+                showToast("เกิดข้อผิดพลาดในการลบรายการ", "error");
+            } finally {
+                setLoader(false);
+            }
+        } else {
+            setLoader(false);
+        }
+    };
+    if (typeof window.requireTeacherPin === "function") {
+        window.requireTeacherPin({ roleRequired: "ANY", title: "ยืนยันสิทธิ์การลบข้อมูล ป.ค.11", subtitle: "กรุณากรอกรหัส PIN คุณครูเพื่อลบรายการ" }, runDelete);
+    } else {
+        runDelete();
     }
-    
+};
+
+window._unusedDeletePk11Legacy = async function(id) {
     setLoader(true);
     const db = getSupabase();
     if (db) {
@@ -654,13 +817,18 @@ window.previewPk11DocumentDirectly = function(recordId) {
     
     if (typeof getPK11Template === 'function' && typeof generateDocumentHtml === 'function') {
         const itemDate = item.targetDate || item.date || item.createdAt || '';
+        const rawG = item.gradeRoom ? item.gradeRoom.split('/')[0] : (item.grade || '');
+        const cleanG = String(rawG || '').replace(/^ม\.?\s*/, '').trim();
+        const cleanR = item.gradeRoom ? item.gradeRoom.split('/')[1] : (item.room || '');
+
         const payload = {
             date: itemDate,
             targetDate: itemDate,
             createdAt: item.createdAt || itemDate,
             studentName: item.studentName || '-',
-            grade: item.gradeRoom ? item.gradeRoom.split('/')[0] : '-',
-            room: item.gradeRoom ? item.gradeRoom.split('/')[1] : '-',
+            grade: cleanG || '-',
+            room: cleanR || '-',
+            gradeRoom: (cleanG && cleanR) ? `${cleanG}/${cleanR}` : (cleanG || '-'),
             reason: item.reason || '-',
             location: item.location || '-',
             exitTime: item.exitTime || '-',
@@ -678,7 +846,7 @@ window.previewPk11DocumentDirectly = function(recordId) {
             hrSignature: item.hrSignature || '',
             saSignature: item.saSignature || '',
             hrStatus: item.hrStatus || 'เห็นควรอนุญาต',
-            status: item.status || 'อนุญาต',
+            status: item.saStatus || (item.status === 'ไม่อนุญาต' ? 'ไม่อนุญาต' : 'อนุญาต'),
             docType: 'ป.ค.11'
         };
         
@@ -690,9 +858,11 @@ window.previewPk11DocumentDirectly = function(recordId) {
             if (typeof tintAllSignatures === 'function') {
                 tintAllSignatures().then(() => {
                     modal.classList.add('active');
+                    if (typeof autoFitDocumentPreviewToScreen === 'function') autoFitDocumentPreviewToScreen();
                 });
             } else {
                 modal.classList.add('active');
+                if (typeof autoFitDocumentPreviewToScreen === 'function') autoFitDocumentPreviewToScreen();
             }
         }
     } else {
@@ -710,13 +880,18 @@ window.previewPk11Document = function() {
         };
         
         const formDate = document.getElementById('pk11-date') ? document.getElementById('pk11-date').value : '';
+        const rawG = window.currentPk11Student ? window.currentPk11Student.grade : '';
+        const cleanG = String(rawG || '').replace(/^ม\.?\s*/, '').trim();
+        const cleanR = window.currentPk11Student ? window.currentPk11Student.room : '';
+
         const payload = {
             date: formDate,
             targetDate: formDate,
             createdAt: formDate,
             studentName: window.currentPk11Student ? window.currentPk11Student.fullName : '-',
-            grade: window.currentPk11Student ? window.currentPk11Student.grade : '-',
-            room: window.currentPk11Student ? window.currentPk11Student.room : '-',
+            grade: cleanG || '-',
+            room: cleanR || '-',
+            gradeRoom: (cleanG && cleanR) ? `${cleanG}/${cleanR}` : (cleanG || '-'),
             reason: document.getElementById('pk11-reason').value || '-',
             location: document.getElementById('pk11-location').value || '-',
             exitTime: document.getElementById('pk11-exit-time').value || '-',
@@ -747,9 +922,11 @@ window.previewPk11Document = function() {
             if (typeof tintAllSignatures === 'function') {
                 tintAllSignatures().then(() => {
                     modal.classList.add('active');
+                    if (typeof autoFitDocumentPreviewToScreen === 'function') autoFitDocumentPreviewToScreen();
                 });
             } else {
                 modal.classList.add('active');
+                if (typeof autoFitDocumentPreviewToScreen === 'function') autoFitDocumentPreviewToScreen();
             }
         }
     } else {
@@ -767,38 +944,49 @@ window.tintAllSignatures = async function() {
         if (alt.includes('โลโก้') || img.src === (typeof SCHOOL_LOGO_BASE64 !== 'undefined' ? SCHOOL_LOGO_BASE64 : '')) {
             return Promise.resolve();
         }
-        if (img.src && img.src.startsWith('data:image')) {
+        
+        const src = img.src || '';
+        // รองรับทั้ง data:image และ URL รูปภาพจาก Supabase Storage (http / https)
+        if (src && (src.startsWith('data:image') || src.startsWith('http://') || src.startsWith('https://'))) {
             return new Promise((resolve) => {
                 const tempImg = new Image();
                 tempImg.crossOrigin = "Anonymous";
                 tempImg.onload = function() {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = tempImg.width;
-                    canvas.height = tempImg.height;
-                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-                    ctx.drawImage(tempImg, 0, 0);
-                    
-                    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                    const data = imageData.data;
-                    
-                    for (let i = 0; i < data.length; i += 4) {
-                        if (data[i + 3] > 0) {
-                            const r = data[i], g = data[i+1], b = data[i+2];
-                            const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
-                            if (luminance < 150) {
-                                data[i] = 0;
-                                data[i + 1] = 0;
-                                data[i + 2] = 255;
+                    try {
+                        const canvas = document.createElement('canvas');
+                        canvas.width = tempImg.naturalWidth || tempImg.width;
+                        canvas.height = tempImg.naturalHeight || tempImg.height;
+                        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                        ctx.drawImage(tempImg, 0, 0);
+                        
+                        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                        const data = imageData.data;
+                        
+                        for (let i = 0; i < data.length; i += 4) {
+                            if (data[i + 3] > 0) {
+                                const r = data[i], g = data[i+1], b = data[i+2];
+                                const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+                                // ปรับพิกเซลมืดให้เป็นสีหมึกน้ำเงิน #0000FF
+                                if (luminance < 150) {
+                                    data[i] = 0;
+                                    data[i + 1] = 0;
+                                    data[i + 2] = 255;
+                                }
                             }
                         }
+                        
+                        ctx.putImageData(imageData, 0, 0);
+                        img.src = canvas.toDataURL('image/png');
+                    } catch (err) {
+                        // ครอบ try...catch ป้องกันกรณีติด CORS หรือข้อผิดพลาด canvas ให้ข้ามไปใช้ภาพเดิม
+                        console.warn("Could not tint signature due to CORS/canvas error:", err);
                     }
-                    
-                    ctx.putImageData(imageData, 0, 0);
-                    img.src = canvas.toDataURL('image/png');
                     resolve();
                 };
-                tempImg.onerror = resolve;
-                tempImg.src = img.src;
+                tempImg.onerror = () => {
+                    resolve();
+                };
+                tempImg.src = src;
             });
         }
         return Promise.resolve();
@@ -812,6 +1000,31 @@ window.tintAllSignatures = async function() {
 // =========================================================
 
 window.openTeacherSignature = function(targetId) {
+    if ((targetId === 'pk11-hr' || targetId === 'pk11-sa') && typeof window.requireTeacherPin === 'function') {
+        const reqRole = targetId === 'pk11-sa' ? 'STUDENT_AFFAIRS' : 'ANY';
+        const titleTxt = targetId === 'pk11-sa' ? 'ยืนยันสิทธิ์หัวหน้ากิจการนักเรียน' : 'ยืนยันสิทธิ์ครูที่ปรึกษา';
+        window.requireTeacherPin({ roleRequired: reqRole, title: titleTxt, subtitle: 'กรุณากรอกรหัส PIN 4 หลักก่อนลงลายมือชื่อ' }, (authedUser) => {
+            if (authedUser && authedUser.name) {
+                const roleKey = targetId === 'pk11-sa' ? 'sa' : 'hr';
+                const selectEl = document.getElementById(`pk11-${roleKey}-select`);
+                const displayEl = document.getElementById(`pk11-${roleKey}-display`);
+                const nameDisplayEl = document.getElementById(`pk11-${roleKey}-name-display`);
+                const searchEl = document.getElementById(`pk11-${roleKey}-search`);
+                if (selectEl && !selectEl.value) {
+                    selectEl.value = authedUser.name;
+                    if (nameDisplayEl) nameDisplayEl.innerText = authedUser.name;
+                    if (displayEl) displayEl.classList.remove('hidden');
+                    if (searchEl) { searchEl.value = ''; searchEl.classList.add('hidden'); }
+                }
+            }
+            window._openPk11SignatureModalInternal(targetId);
+        });
+        return;
+    }
+    window._openPk11SignatureModalInternal(targetId);
+};
+
+window._openPk11SignatureModalInternal = function(targetId) {
     window.pk11SignatureTarget = targetId;
     let roleName = 'ลายเซ็น';
     if (targetId === 'pk11-student') roleName = 'นักเรียน (ป.ค.11)';
@@ -853,6 +1066,7 @@ window.clearTeacherSignature = function(targetId) {
     const container = document.getElementById(`${targetId}-signature-preview-container`);
     if (img) img.src = '';
     if (container) container.style.display = 'none';
+    if (typeof updatePk11StepperUI === 'function') updatePk11StepperUI();
 };
 
 window.clearSignature = function() {
@@ -970,13 +1184,12 @@ window.saveSignature = function() {
     const canvas = document.getElementById('signature-pad');
     if (!canvas) return;
 
-    let dataUrl = "";
-    if (signaturePad && !signaturePad.isEmpty()) {
-        dataUrl = signaturePad.toDataURL('image/png');
-    } else {
-        dataUrl = canvas.toDataURL('image/png');
+    if (!signaturePad || signaturePad.isEmpty()) {
+        showToast("กรุณาวาดลายเซ็นก่อนกดยืนยัน", "warning");
+        return;
     }
 
+    const dataUrl = signaturePad.toDataURL('image/png');
     if (!dataUrl || dataUrl.length < 100) {
         showToast("กรุณาวาดลายเซ็นก่อนกดยืนยัน", "warning");
         return;
@@ -991,6 +1204,7 @@ window.saveSignature = function() {
         if (img) img.src = dataUrl;
         if (container) container.style.display = 'block';
         window.pk11SignatureTarget = '';
+        if (typeof updatePk11StepperUI === 'function') updatePk11StepperUI();
     }
 };
 
@@ -1002,6 +1216,43 @@ window.closeDocumentPreview = function() {
     const modal = document.getElementById('modal-document-preview');
     if (modal) modal.classList.remove('active');
 };
+
+window.autoFitDocumentPreviewToScreen = function() {
+    const scaleWrapper = document.getElementById("doc-preview-scale-wrapper");
+    const modalBody = document.getElementById("doc-preview-modal-body-wrapper");
+    if (!scaleWrapper || !modalBody) return;
+    
+    scaleWrapper.style.transform = 'none';
+    scaleWrapper.style.marginBottom = '0px';
+    
+    setTimeout(() => {
+        const availableWidth = modalBody.clientWidth - 16;
+        const nativeWidth = 794; // Width of A4 document in pixels (~210mm)
+        
+        if (availableWidth > 0 && availableWidth < nativeWidth) {
+            const scale = availableWidth / nativeWidth;
+            scaleWrapper.style.transformOrigin = 'top left';
+            scaleWrapper.style.margin = '0';
+            scaleWrapper.style.transform = `scale(${scale})`;
+            const naturalHeight = scaleWrapper.offsetHeight;
+            const scaledHeight = naturalHeight * scale;
+            const diff = naturalHeight - scaledHeight;
+            scaleWrapper.style.marginBottom = `-${diff}px`;
+        } else {
+            scaleWrapper.style.transformOrigin = 'top center';
+            scaleWrapper.style.margin = '0 auto';
+            scaleWrapper.style.transform = 'none';
+            scaleWrapper.style.marginBottom = '0px';
+        }
+    }, 50);
+};
+
+window.addEventListener('resize', () => {
+    const docModal = document.getElementById("modal-document-preview");
+    if (docModal && docModal.classList.contains("active")) {
+        autoFitDocumentPreviewToScreen();
+    }
+});
 
 window.exportDocumentToPdf = async function() {
     const element = document.getElementById("document-print-area");
@@ -1132,7 +1383,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
             
-            const matches = students.filter(s => {
+            // กรองเฉพาะนักเรียนที่ยังศึกษาอยู่ (status !== 'ออก' และ no !== 99)
+            const activeStudents = students.filter(s => {
+                const isOut = String(s.status || '').trim() === 'ออก';
+                const isNo99 = Number(s.no) === 99;
+                return !isOut && !isNo99;
+            });
+
+            const matches = activeStudents.filter(s => {
                 return (s.fullName && s.fullName.toLowerCase().includes(val)) || 
                        (s.studentId && String(s.studentId).includes(val)) ||
                        (s.no && String(s.no) === val);
@@ -1142,17 +1400,23 @@ document.addEventListener('DOMContentLoaded', async () => {
                 matches.forEach(student => {
                     const div = document.createElement('div');
                     div.className = 'search-result-item';
-                    div.innerHTML = `<div style="font-weight:600;">${student.fullName}</div><div style="font-size:11px; color:#64748b;">ม.${student.grade}/${student.room} เลขที่ ${student.no} | รหัส ${student.studentId}</div>`;
+                    const gDisplay = String(student.grade || '').startsWith('ม.') ? student.grade : (student.grade ? `ม.${student.grade}` : '');
+                    const grDisplay = student.room ? `${gDisplay}/${student.room}` : gDisplay;
+                    const noDisplay = student.no ? ` เลขที่ ${student.no}` : '';
+
+                    div.innerHTML = `<div style="font-weight:600;">${student.fullName}</div><div style="font-size:11px; color:#64748b;">${grDisplay}${noDisplay} | รหัส ${student.studentId}</div>`;
                     div.onclick = () => {
                         const displayEl = document.getElementById('pk11-student-display');
                         if(displayEl) displayEl.classList.remove('hidden');
                         
                         const nameDisplayEl = document.getElementById('pk11-student-name-display');
-                        if(nameDisplayEl) nameDisplayEl.innerText = `${student.fullName} (ม.${student.grade}/${student.room})`;
+                        if(nameDisplayEl) nameDisplayEl.innerText = `${student.fullName} (${grDisplay})`;
                         
                         window.currentPk11Student = student;
                         searchInput.value = '';
+                        searchInput.classList.add('hidden');
                         dropdown.style.display = 'none';
+                        if (typeof updatePk11StepperUI === 'function') updatePk11StepperUI();
                     };
                     dropdown.appendChild(div);
                 });
@@ -1174,35 +1438,32 @@ document.addEventListener('DOMContentLoaded', async () => {
         const tSearch = document.getElementById(`pk11-${role}-search`);
         const tDropdown = document.getElementById(`pk11-${role}-dropdown`);
         if (tSearch && tDropdown) {
-            tSearch.addEventListener('input', (e) => {
-                const val = e.target.value.trim().toLowerCase();
+            const renderTeacherMatches = (val = '') => {
                 tDropdown.innerHTML = '';
-                
-                if (val.length < 2) {
-                    tDropdown.style.display = 'none';
-                    return;
-                }
-                
-                const matches = users.filter(u => u.name && u.name.toLowerCase().includes(val)).slice(0, 8);
+                const sortedUsers = [...users].filter(u => u.name && u.name.trim() !== '' && u.name.trim() !== '-').sort((a, b) => a.name.localeCompare(b.name, 'th'));
+                const matches = val 
+                    ? sortedUsers.filter(u => u.name.toLowerCase().includes(val)).slice(0, 15)
+                    : sortedUsers.slice(0, 15);
                 
                 if (matches.length > 0) {
                     matches.forEach(user => {
                         const div = document.createElement('div');
                         div.className = 'search-result-item';
-                        div.innerHTML = `<div style="font-weight:600; padding: 4px 0;">${user.name}</div>`;
+                        div.innerHTML = `<div style="font-weight:600; padding: 4px 0;"><i class="fa-solid fa-user-check" style="color: #6366f1; margin-right: 6px;"></i>${escapeHtml(user.name)}</div>`;
                         div.onclick = () => {
+                            const selectEl = document.getElementById(`pk11-${role}-select`);
+                            if (selectEl) selectEl.value = user.name;
+                            
                             const displayEl = document.getElementById(`pk11-${role}-display`);
-                            if(displayEl) displayEl.classList.remove('hidden');
+                            if (displayEl) displayEl.classList.remove('hidden');
                             
                             const nameDisplayEl = document.getElementById(`pk11-${role}-name-display`);
-                            if(nameDisplayEl) nameDisplayEl.innerText = user.name;
-                            
-                            const selectEl = document.getElementById(`pk11-${role}-select`);
-                            if(selectEl) selectEl.value = user.name;
+                            if (nameDisplayEl) nameDisplayEl.innerText = user.name;
                             
                             tSearch.value = '';
                             tSearch.classList.add('hidden');
                             tDropdown.style.display = 'none';
+                            if (typeof updatePk11StepperUI === 'function') updatePk11StepperUI();
                         };
                         tDropdown.appendChild(div);
                     });
@@ -1210,12 +1471,34 @@ document.addEventListener('DOMContentLoaded', async () => {
                 } else {
                     tDropdown.style.display = 'none';
                 }
+            };
+
+            tSearch.addEventListener('input', (e) => {
+                renderTeacherMatches(e.target.value.trim().toLowerCase());
+            });
+
+            tSearch.addEventListener('focus', () => {
+                renderTeacherMatches(tSearch.value.trim().toLowerCase());
+            });
+
+            tSearch.addEventListener('click', () => {
+                renderTeacherMatches(tSearch.value.trim().toLowerCase());
             });
             
             document.addEventListener('click', (e) => {
-                if (e.target !== tSearch && e.target !== tDropdown) {
+                if (e.target !== tSearch && !tDropdown.contains(e.target)) {
                     tDropdown.style.display = 'none';
                 }
+            });
+        }
+    });
+
+    // Stepper input auto-refresh
+    ['pk11-reason', 'pk11-parent-name'].forEach(id => {
+        const inputEl = document.getElementById(id);
+        if (inputEl) {
+            inputEl.addEventListener('input', () => {
+                if (typeof updatePk11StepperUI === 'function') updatePk11StepperUI();
             });
         }
     });

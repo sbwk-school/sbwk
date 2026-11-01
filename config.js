@@ -89,10 +89,19 @@ window.showToast = window.showToast || function(message, type = "info") {
     }, 3200);
 };
 
-// 3. ดึงรายชื่อนักเรียนพื้นฐาน (std พร้อม fallback ไปยัง students)
+// 2.5 คืนค่าวันที่ปัจจุบันตามเวลาท้องถิ่นประเทศไทย (YYYY-MM-DD) ป้องกันบั๊กเวลา UTC เหลื่อมวัน
+window.getLocalDateString = window.getLocalDateString || function(dateObj = new Date()) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+};
+
+// 3. ดึงรายชื่อนักเรียนพื้นฐาน (std พร้อม fallback ไปยัง students และกรองนักเรียนที่ออกแล้ว)
 window.getStudentsSafe = window.getStudentsSafe || async function() {
     if (typeof window.students !== "undefined" && window.students && window.students.length > 0) {
-        return window.students;
+        return window.students.filter(s => String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99);
     }
     const db = window.getSupabase();
     if (db) {
@@ -103,20 +112,23 @@ window.getStudentsSafe = window.getStudentsSafe || async function() {
                 data = fallback.data;
             }
             if (data && data.length > 0) {
-                let roomCounters = {};
-                window.students = data.map(r => {
-                    let s = {
-                        studentId: r.student_id,
-                        grade: r.grade,
-                        room: r.room,
-                        no: r.no,
-                        fullName: r.full_name,
-                        gender: r.gender || '1'
+                const activeData = data.filter(r => {
+                    const status = String(r.status || '').trim();
+                    const noNum = parseInt(r.no, 10);
+                    return status !== 'ออก' && noNum !== 99;
+                });
+                window.students = activeData.map(r => {
+                    const rawG = String(r.grade || '').trim();
+                    const cleanGrade = rawG.startsWith('ม.') ? rawG : (rawG.startsWith('ม') ? `ม.${rawG.substring(1).trim()}` : (rawG ? `ม.${rawG}` : ''));
+                    return {
+                        studentId: String(r.student_id).trim(),
+                        grade: cleanGrade,
+                        room: String(r.room || '').trim(),
+                        no: (r.no !== undefined && r.no !== null && r.no !== '') ? (parseInt(r.no, 10) || r.no) : '',
+                        fullName: r.full_name || `${r.prefix || ''}${r.first_name || r.name || ''} ${r.last_name || r.surname || ''}`.trim(),
+                        gender: r.gender || '1',
+                        status: String(r.status || 'เข้า').trim()
                     };
-                    let rKey = `${s.grade}/${s.room}`;
-                    if (!roomCounters[rKey]) roomCounters[rKey] = 1;
-                    s.no = roomCounters[rKey]++;
-                    return s;
                 });
                 return window.students;
             }
@@ -186,6 +198,15 @@ window.SBWK_SESSION = {
                 sessionStorage.setItem("sbwk_academic_user", sessionData.name);
                 sessionStorage.setItem("sbwk_academic_role", roleUpper);
             }
+
+            // ส่งสัญญาณแจ้งเตือนข้ามแท็บและภายในหน้าเดียวกัน
+            try {
+                localStorage.setItem("sbwk_session_login_sync", String(Date.now()));
+                setTimeout(() => {
+                    try { localStorage.removeItem("sbwk_session_login_sync"); } catch(e){}
+                }, 1000);
+                window.dispatchEvent(new CustomEvent("sbwk_session_change", { detail: sessionData }));
+            } catch (evErr) {}
         } catch (e) {
             console.warn("SBWK_SESSION save error:", e);
         }
@@ -230,10 +251,12 @@ window.SBWK_SESSION = {
         return role === "ADMIN" || role === "ACADEMIC" || role === "วิชาการ" || role === "ฝ่ายวิชาการ";
     },
 
-    // ออกจากระบบทุกหน้า
+    // ออกจากระบบทุกหน้า (Unified Logout)
     clearUser: function() {
         try {
             localStorage.removeItem("sbwk_user_session");
+            localStorage.removeItem("sbwk_mental_report_auth");
+            localStorage.removeItem("sbwk_mental_report_teacher");
             sessionStorage.removeItem("sbwk_user_session");
             sessionStorage.removeItem("sbwk_admin_auth");
             sessionStorage.removeItem("sbwk_admin_user");
@@ -241,8 +264,237 @@ window.SBWK_SESSION = {
             sessionStorage.removeItem("sbwk_academic_auth");
             sessionStorage.removeItem("sbwk_academic_user");
             sessionStorage.removeItem("sbwk_academic_role");
+            sessionStorage.removeItem("sbwk_mental_report_auth");
+            sessionStorage.removeItem("sbwk_mental_report_teacher");
+
+            // ส่งสัญญาณแจ้งเตือนข้ามแท็บและภายในหน้าเดียวกันทันที
+            try {
+                localStorage.setItem("sbwk_session_logout_sync", String(Date.now()));
+                setTimeout(() => {
+                    try { localStorage.removeItem("sbwk_session_logout_sync"); } catch(e){}
+                }, 1000);
+                window.dispatchEvent(new CustomEvent("sbwk_session_change", { detail: null }));
+            } catch (evErr) {}
         } catch (e) {
             console.warn("SBWK_SESSION clear error:", e);
         }
     }
 };
+
+
+// ==========================================
+// 6. ซิงค์การตั้งค่าระบบจาก Supabase Cloud อัตโนมัติ (school_settings & academic_years)
+// ==========================================
+window.syncSchoolSettingsFromCloud = async function() {
+    const db = window.getSupabase ? window.getSupabase() : null;
+    if (!db) return;
+    try {
+        let localSettings = {};
+        try {
+            const raw = localStorage.getItem("sbwk_system_settings");
+            if (raw) localSettings = JSON.parse(raw) || {};
+        } catch (e) {}
+
+        const [settingsRes, yearsRes] = await Promise.all([
+            db.from('school_settings').select('*').eq('id', 'current').maybeSingle(),
+            db.from('academic_years').select('*').order('year', { ascending: true })
+        ]);
+
+        let updated = false;
+        if (settingsRes && !settingsRes.error && settingsRes.data) {
+            const s = settingsRes.data;
+            if (s.school_name) { localSettings.school_name = s.school_name; GLOBAL_CONFIG.schoolName = s.school_name; updated = true; }
+            if (s.work_group) { localSettings.work_group = s.work_group; GLOBAL_CONFIG.workGroup = s.work_group; updated = true; }
+            if (s.academic_year) { localSettings.academic_year = String(s.academic_year); GLOBAL_CONFIG.academicYear = `ปีการศึกษา ${s.academic_year}`; updated = true; }
+            if (s.current_term) { localSettings.current_term = String(s.current_term); GLOBAL_CONFIG.semester = `ภาคเรียนที่ ${s.current_term}`; updated = true; }
+            if (typeof s.auto_term === 'boolean') { localSettings.auto_term = s.auto_term; updated = true; }
+        }
+
+        if (yearsRes && !yearsRes.error && Array.isArray(yearsRes.data) && yearsRes.data.length > 0) {
+            localSettings.academic_years = yearsRes.data.map(r => ({
+                year: String(r.year),
+                term1_start: r.term1_start,
+                term1_end: r.term1_end,
+                term2_start: r.term2_start,
+                term2_end: r.term2_end,
+                is_current: Boolean(r.is_current)
+            }));
+            const activeYear = localSettings.academic_years.find(y => y.is_current) || localSettings.academic_years[localSettings.academic_years.length - 1];
+            if (activeYear && (!settingsRes || !settingsRes.data)) {
+                localSettings.academic_year = activeYear.year;
+                GLOBAL_CONFIG.academicYear = `ปีการศึกษา ${activeYear.year}`;
+            }
+            updated = true;
+        }
+
+        if (updated) {
+            localStorage.setItem("sbwk_system_settings", JSON.stringify(localSettings));
+        }
+    } catch (err) {
+        // Silent fallback if school_settings table is not yet created
+    }
+};
+
+// เรียกซิงค์ตั้งค่าโรงเรียนในพื้นหลังเมื่อเปิดหน้าเว็บ
+if (typeof document !== "undefined") {
+    document.addEventListener("DOMContentLoaded", () => {
+        setTimeout(() => {
+            if (typeof window.syncSchoolSettingsFromCloud === "function") {
+                window.syncSchoolSettingsFromCloud();
+            }
+        }, 300);
+    });
+}
+
+// ==========================================
+// 7. ระบบยืนยันรหัส PIN ครูส่วนกลาง (Shared Teacher PIN Gate)
+// ==========================================
+window.requireTeacherPin = function(optionsOrCallback, maybeCallback) {
+    let options = { roleRequired: "ANY", title: "ยืนยันสิทธิ์คุณครู", subtitle: "กรุณากรอกรหัส PIN 4 หลักเพื่อดำเนินการ" };
+    let callback = null;
+    if (typeof optionsOrCallback === "function") {
+        callback = optionsOrCallback;
+    } else if (optionsOrCallback && typeof optionsOrCallback === "object") {
+        options = { ...options, ...optionsOrCallback };
+        callback = maybeCallback;
+    }
+
+    const checkRoleAllowed = (userRole, reqRole) => {
+        const r = String(userRole || "TEACHER").toUpperCase();
+        const req = String(reqRole || "ANY").toUpperCase();
+        if (req === "ANY") return true;
+        if (req === "ADMIN") return r === "ADMIN";
+        if (req === "STUDENT_AFFAIRS" || req === "STUDENT_AFFAIRS_ONLY") {
+            return r === "ADMIN" || r === "STUDENT_AFFAIRS" || r === "กิจการนักเรียน";
+        }
+        if (req === "ACADEMIC") {
+            return r === "ADMIN" || r === "ACADEMIC" || r === "วิชาการ" || r === "ฝ่ายวิชาการ";
+        }
+        return true;
+    };
+
+    // 1. ตรวจสอบเซสชันที่ล็อกอินอยู่แล้วใน SBWK_SESSION
+    if (window.SBWK_SESSION && window.SBWK_SESSION.isLoggedIn()) {
+        const currentUser = window.SBWK_SESSION.getUser();
+        if (currentUser && checkRoleAllowed(currentUser.role, options.roleRequired)) {
+            if (typeof callback === "function") callback(currentUser);
+            return;
+        }
+    }
+
+    // 2. สร้างหรือเปิด Modal กรอกรหัส PIN ส่วนกลาง
+    let modal = document.getElementById("sbwk-shared-pin-modal");
+    if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "sbwk-shared-pin-modal";
+        modal.style.cssText = "position: fixed; inset: 0; background: rgba(15, 23, 42, 0.65); backdrop-filter: blur(4px); z-index: 99999; display: none; align-items: center; justify-content: center; padding: 16px; font-family: 'Sarabun', sans-serif;";
+        modal.innerHTML = `
+            <div style="background: #ffffff; border-radius: 20px; max-width: 360px; width: 100%; padding: 24px 20px; box-shadow: 0 20px 40px rgba(0,0,0,0.2); text-align: center; position: relative;">
+                <button type="button" id="sbwk-shared-pin-close" style="position: absolute; top: 14px; right: 14px; border: none; background: #f1f5f9; color: #64748b; width: 32px; height: 32px; border-radius: 50%; cursor: pointer; font-size: 16px;"><i class="fa-solid fa-xmark"></i></button>
+                <div style="width: 52px; height: 52px; border-radius: 14px; background: #eef2ff; color: #4f46e5; display: inline-flex; align-items: center; justify-content: center; font-size: 22px; margin-bottom: 10px;">
+                    <i class="fa-solid fa-shield-halved"></i>
+                </div>
+                <h3 id="sbwk-shared-pin-title" style="margin: 0 0 4px 0; font-size: 18px; color: #1e293b; font-weight: 700;">ยืนยันสิทธิ์คุณครู</h3>
+                <p id="sbwk-shared-pin-subtitle" style="margin: 0 0 16px 0; font-size: 13px; color: #64748b;">กรุณากรอกรหัส PIN 4 หลักเพื่อดำเนินการ</p>
+                <div id="sbwk-shared-pin-dots" style="display: flex; justify-content: center; gap: 14px; margin-bottom: 12px;">
+                    <span class="sbwk-s-dot" style="width: 14px; height: 14px; border-radius: 50%; border: 2px solid #cbd5e1; background: transparent; transition: all 0.15s;"></span>
+                    <span class="sbwk-s-dot" style="width: 14px; height: 14px; border-radius: 50%; border: 2px solid #cbd5e1; background: transparent; transition: all 0.15s;"></span>
+                    <span class="sbwk-s-dot" style="width: 14px; height: 14px; border-radius: 50%; border: 2px solid #cbd5e1; background: transparent; transition: all 0.15s;"></span>
+                    <span class="sbwk-s-dot" style="width: 14px; height: 14px; border-radius: 50%; border: 2px solid #cbd5e1; background: transparent; transition: all 0.15s;"></span>
+                </div>
+                <div id="sbwk-shared-pin-err" style="min-height: 20px; font-size: 13px; color: #ef4444; font-weight: 600; margin-bottom: 10px;"></div>
+                <div id="sbwk-shared-pin-pad" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 260px; margin: 0 auto;">
+                    ${[1,2,3,4,5,6,7,8,9].map(n => `<button type="button" data-k="${n}" style="height: 50px; border-radius: 12px; border: 1px solid #e2e8f0; background: #f8fafc; font-size: 18px; font-weight: 700; color: #1e293b; cursor: pointer;">${n}</button>`).join('')}
+                    <button type="button" data-k="clear" style="height: 50px; border-radius: 12px; border: 1px solid #fee2e2; background: #fef2f2; font-size: 13px; font-weight: 700; color: #ef4444; cursor: pointer;">ล้าง</button>
+                    <button type="button" data-k="0" style="height: 50px; border-radius: 12px; border: 1px solid #e2e8f0; background: #f8fafc; font-size: 18px; font-weight: 700; color: #1e293b; cursor: pointer;">0</button>
+                    <button type="button" data-k="back" style="height: 50px; border-radius: 12px; border: 1px solid #e2e8f0; background: #f8fafc; font-size: 16px; font-weight: 700; color: #475569; cursor: pointer;"><i class="fa-solid fa-delete-left"></i></button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+    }
+
+    const titleEl = document.getElementById("sbwk-shared-pin-title");
+    const subEl = document.getElementById("sbwk-shared-pin-subtitle");
+    const errEl = document.getElementById("sbwk-shared-pin-err");
+    const closeBtn = document.getElementById("sbwk-shared-pin-close");
+    const dots = modal.querySelectorAll(".sbwk-s-dot");
+
+    if (titleEl) titleEl.innerText = options.title || "ยืนยันสิทธิ์คุณครู";
+    if (subEl) subEl.innerText = options.subtitle || "กรุณากรอกรหัส PIN 4 หลักเพื่อดำเนินการ";
+    if (errEl) errEl.innerText = "";
+
+    let digits = "";
+    const renderDots = () => {
+        dots.forEach((d, idx) => {
+            if (idx < digits.length) {
+                d.style.background = "#4f46e5";
+                d.style.borderColor = "#4f46e5";
+            } else {
+                d.style.background = "transparent";
+                d.style.borderColor = "#cbd5e1";
+            }
+        });
+    };
+    renderDots();
+
+    const closeModal = (cancelled = false) => {
+        modal.style.display = "none";
+        if (cancelled && typeof options.onCancel === "function") {
+            options.onCancel();
+        }
+    };
+
+    closeBtn.onclick = () => closeModal(true);
+
+    const handleKey = async (k) => {
+        if (errEl) errEl.innerText = "";
+        if (k === "clear") {
+            digits = "";
+            renderDots();
+            return;
+        }
+        if (k === "back") {
+            digits = digits.slice(0, -1);
+            renderDots();
+            return;
+        }
+        if (digits.length < 4 && /^[0-9]$/.test(k)) {
+            digits += k;
+            renderDots();
+            if (digits.length === 4) {
+                const pinEntered = digits;
+                const userList = await window.getUsersSafe();
+                let matched = (userList || []).find(u => String(u.pin || "").trim() === pinEntered);
+                if (!matched && (!userList || userList.length === 0) && pinEntered === "9999") {
+                    matched = { name: "System Setup", role: "ADMIN", pin: "9999", code: "ADM-01" };
+                }
+                if (!matched) {
+                    if (errEl) errEl.innerText = "รหัส PIN ไม่ถูกต้อง กรุณาลองใหม่";
+                    digits = "";
+                    renderDots();
+                    return;
+                }
+                if (!checkRoleAllowed(matched.role, options.roleRequired)) {
+                    if (errEl) errEl.innerText = "บัญชีนี้ไม่มีสิทธิ์ดำเนินการในส่วนนี้";
+                    digits = "";
+                    renderDots();
+                    return;
+                }
+                if (window.SBWK_SESSION) window.SBWK_SESSION.setUser(matched);
+                closeModal(false);
+                if (typeof window.showToast === "function") {
+                    window.showToast(`ยืนยันสิทธิ์สำเร็จ: ${matched.name}`, "success");
+                }
+                if (typeof callback === "function") callback(matched);
+            }
+        }
+    };
+
+    modal.querySelectorAll("#sbwk-shared-pin-pad button").forEach(btn => {
+        btn.onclick = () => handleKey(btn.getAttribute("data-k"));
+    });
+
+    modal.style.display = "flex";
+};
+

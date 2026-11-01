@@ -271,6 +271,63 @@ async function ensurePdfLibrariesLoaded() {
 }
 
 /**
+ * ประมวลผลสถานะเช็คชื่อประจำวันแบบ Sparse (room_checks + att)
+ */
+function populateTodayAttendance(roomChecksList, attendanceList) {
+    todayLogs = {};
+    todayLogsDetails = {};
+    const checkedRooms = new Set();
+
+    // 1. ระบุห้องที่ได้รับการเช็คชื่อแล้วจาก room_checks
+    (roomChecksList || []).forEach(rc => {
+        const rKey = `${rc.grade}/${rc.room}`;
+        checkedRooms.add(rKey);
+        todayLogs[rKey] = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: 0, checkedBy: rc.checked_by || '' };
+    });
+
+    // 2. นำข้อมูล ข ล ส ด (รวมถึง ม กรณีประวัติเดิม) จากตาราง att มานับ
+    (attendanceList || []).forEach(r => {
+        const roomKey = `${r.grade}/${r.room}`;
+        if (!todayLogs[roomKey]) {
+            todayLogs[roomKey] = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: 0 };
+            checkedRooms.add(roomKey);
+        }
+        const st = translateAbbreviationToStatus(r.status);
+        if (st === 'ลา') todayLogs[roomKey].Leave++;
+        else if (st === 'ขาด') todayLogs[roomKey].Absent++;
+        else if (st === 'สาย') todayLogs[roomKey].Late++;
+        else if (st === 'โดด') todayLogs[roomKey].Cut++;
+        else if (st === 'มา') todayLogs[roomKey].Present++;
+        
+        todayLogsDetails[r.student_id] = st;
+    });
+
+    // 3. สำหรับทุกห้องที่ถูกเช็คแล้ว คำนวณยอด "มา" (Present) อัตโนมัติ: จำนวนเด็กทั้งหมด - ยอดที่ไม่มา
+    checkedRooms.forEach(roomKey => {
+        const parts = roomKey.split('/');
+        const g = parts[0];
+        const rm = parts[1];
+        const roomStudents = (typeof students !== 'undefined' && students) ? students.filter(s => s.grade === g && s.room === rm && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99) : [];
+        const totalInRoom = roomStudents.length;
+
+        const nonPresentCount = (todayLogs[roomKey].Leave || 0) + (todayLogs[roomKey].Absent || 0) + 
+                                (todayLogs[roomKey].Late || 0) + (todayLogs[roomKey].Cut || 0);
+        
+        if (todayLogs[roomKey].Present === 0 && nonPresentCount < totalInRoom) {
+            todayLogs[roomKey].Present = Math.max(0, totalInRoom - nonPresentCount);
+        }
+        todayLogs[roomKey].Total = totalInRoom;
+
+        // เติมสถานะ "มา" ให้เด็กในห้องนี้ที่ไม่มีบันทึก ข ล ส ด
+        roomStudents.forEach(s => {
+            if (!todayLogsDetails[s.studentId]) {
+                todayLogsDetails[s.studentId] = 'มา';
+            }
+        });
+    });
+}
+
+/**
  * 1. โหลดข้อมูลเริ่มต้นทั้งหมดจาก Supabase Real-time Database
  */
 async function loadInitialData() {
@@ -287,34 +344,33 @@ async function loadInitialData() {
             studentsRes,
             holidaysRes,
             usersRes,
+            roomChecksRes,
             attendanceRes,
-            trackingRes,
+            pk8Res,
+            pk9Res,
             exemptionsRes
         ] = await Promise.all([
-            db.from('std').select('*').order('grade').order('room').order('no'),
+            db.from('std').select('student_id, grade, room, no, full_name, status').order('grade').order('room').order('no'),
             db.from('hol').select('*').order('date'),
-            db.from('usr').select('*').order('id'),
+            db.from('usr').select('*').order('name'),
+            db.from('room_checks').select('*').eq('date', currentCheckingDate),
             db.from('att').select('*').eq('date', currentCheckingDate),
-            db.from('pk8_pk9').select('*'),
+            db.from('pk8').select('*'),
+            db.from('pk9').select('*'),
             db.from('exm').select('*')
         ]);
         
-        // 1. Students (std)
-        let roomCounters = {};
-        students = (studentsRes.data || []).map(r => {
-            let s = {
-                studentId: r.student_id,
-                grade: r.grade,
-                room: r.room,
-                no: r.no,
-                fullName: r.full_name,
-                gender: r.gender || '1'
-            };
-            let rKey = `${s.grade}/${s.room}`;
-            if (!roomCounters[rKey]) roomCounters[rKey] = 1;
-            s.no = roomCounters[rKey]++;
-            return processStudentData(s);
-        });
+        // 1. Students (std) - โครงสร้างสรุปห้องเรียนสำหรับหน้าแรก (คัดกรองเฉพาะเด็กที่ยังศึกษาอยู่ ไม่รวมคนที่ 'ออก')
+        const activeData = (studentsRes.data || []).filter(r => String(r.status || '').trim() !== 'ออก' && Number(r.no) !== 99);
+        students = activeData.map(r => ({
+            studentId: String(r.student_id),
+            grade: String(r.grade || '').trim().startsWith('ม.') ? String(r.grade).trim() : 'ม.' + String(r.grade || '').trim(),
+            room: r.room,
+            no: parseInt(r.no, 10) || r.no,
+            fullName: r.full_name || "",
+            gender: '1',
+            status: r.status
+        }));
         
         // 2. Holidays (hol)
         holidays = (holidaysRes.data || []).map(h => ({ date: h.date, name: h.name }));
@@ -328,34 +384,22 @@ async function loadInitialData() {
             hasPin: !!u.pin
         }));
         
-        // 4. Today Attendance Logs (att)
-        todayLogs = {};
-        todayLogsDetails = {};
-        (attendanceRes.data || []).forEach(r => {
-            const roomKey = `${r.grade}/${r.room}`;
-            if (!todayLogs[roomKey]) {
-                todayLogs[roomKey] = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: 0 };
-            }
-            const st = translateAbbreviationToStatus(r.status);
-            if (st === 'มา') todayLogs[roomKey].Present++;
-            else if (st === 'ลา') todayLogs[roomKey].Leave++;
-            else if (st === 'ขาด') todayLogs[roomKey].Absent++;
-            else if (st === 'สาย') todayLogs[roomKey].Late++;
-            else if (st === 'โดด') todayLogs[roomKey].Cut++;
-            todayLogs[roomKey].Total++;
-            
-            todayLogsDetails[r.student_id] = st;
-        });
+        // 4. Today Attendance Logs (room_checks + att)
+        populateTodayAttendance(roomChecksRes ? roomChecksRes.data : [], attendanceRes ? attendanceRes.data : []);
         
-        // 5. At Risk Tracking Cache (pk8_pk9)
+        // 5. At Risk Tracking Cache (pk8 & pk9)
+        const combinedTrackingRows = [
+            ...((pk8Res && pk8Res.data) || []).map(r => ({ ...r, doc_type: 'ป.ค.8' })),
+            ...((pk9Res && pk9Res.data) || []).map(r => ({ ...r, doc_type: 'ป.ค.9' }))
+        ];
         atRiskTeachersCache = {};
-        documentsData = (trackingRes.data || []).map(t => ({
+        documentsData = combinedTrackingRows.map(t => ({
             studentId: String(t.student_id),
             documentType: `${t.doc_type}_ครั้งที่${t.notice_count}`,
             signatureBase64: t.parent_sign || ''
         }));
 
-        (trackingRes.data || []).forEach(t => {
+        combinedTrackingRows.forEach(t => {
             const hrTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.hr_name || u.name === t.hr_name) : null;
             const saTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.sa_name || u.name === t.sa_name) : null;
             const sId = String(t.student_id).trim();
@@ -405,6 +449,14 @@ async function loadInitialData() {
         renderRooms();
         calculateOverallStats();
         
+        // ตรวจสอบพารามิเตอร์ view จาก URL (เช่น index.html?view=stats) เพื่อเปิดแท็บที่ส่งต่อมาโดยตรง
+        const viewParam = new URLSearchParams(window.location.search).get('view');
+        if (viewParam === 'stats') {
+            switchView('stats');
+        } else if (viewParam) {
+            switchView(viewParam);
+        }
+        
         // Background prefetch stats data
         setTimeout(() => {
             fetchStatsDataOnce(false).then(() => {
@@ -422,22 +474,123 @@ async function loadInitialData() {
     }
 }
 
+// ระบบแคชและดึงเฉพาะรายชื่อนักเรียนของห้องที่กดเข้ามา (On-Demand Student Loading)
+window.roomStudentsCache = window.roomStudentsCache || {};
+window.isAllStudentsLoaded = false;
+
+async function ensureRoomStudentsLoaded(grade, room) {
+    const roomKey = `${grade}/${room}`;
+    const existingWithNames = students.filter(s => s.grade === grade && s.room === room && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
+    if (window.roomStudentsCache[roomKey] && existingWithNames.length > 0) {
+        return existingWithNames;
+    }
+
+    const db = getSupabase();
+    if (!db) return existingWithNames;
+
+    try {
+        const { data, error } = await db.from('std')
+            .select('*')
+            .eq('grade', grade)
+            .eq('room', room)
+            .order('no');
+
+        if (!error && data && data.length > 0) {
+            const activeData = data.filter(r => String(r.status || '').trim() !== 'ออก' && Number(r.no) !== 99);
+            const loadedList = activeData.map(r => {
+                let s = {
+                    studentId: String(r.student_id),
+                    grade: r.grade,
+                    room: r.room,
+                    no: parseInt(r.no, 10) || r.no,
+                    fullName: r.full_name,
+                    gender: r.gender || '1',
+                    status: r.status
+                };
+                return processStudentData(s);
+            });
+
+            // ลบเด็กของห้องนี้ที่ไม่อยู่ใน activeData หรือมีสถานะ 'ออก' ออกจากตัวแปร students
+            const activeIds = new Set(loadedList.map(s => String(s.studentId)));
+            students = students.filter(s => {
+                if (s.grade === grade && s.room === room) {
+                    return activeIds.has(String(s.studentId));
+                }
+                return true;
+            });
+
+            // ผสานรายชื่อจริงเข้ากับตัวแปร students กลาง
+            loadedList.forEach(s => {
+                const idx = students.findIndex(x => String(x.studentId) === String(s.studentId));
+                if (idx !== -1) {
+                    students[idx] = Object.assign(students[idx], s);
+                } else {
+                    students.push(s);
+                }
+            });
+
+            window.roomStudentsCache[roomKey] = true;
+            return loadedList;
+        }
+    } catch (err) {
+        console.error(`Error loading students for room ${roomKey}:`, err);
+    }
+    return existingWithNames;
+}
+
+// ฟังก์ชันดึงรายชื่อนักเรียนทั้งหมดเฉพาะเมื่อจำเป็น (เช่น หน้าสถิติรวม หรือ หน้าติดตามกลุ่มเสี่ยง)
+async function loadAllStudentsIfNeeded() {
+    if (window.isAllStudentsLoaded && students.some(s => s.fullName)) return students;
+    const db = getSupabase();
+    if (db) {
+        try {
+            const { data, error } = await db.from('std').select('*').order('grade').order('room').order('no');
+            if (!error && data && data.length > 0) {
+                const activeData = data.filter(r => String(r.status || '').trim() !== 'ออก' && Number(r.no) !== 99);
+                students = activeData.map(r => {
+                    let s = {
+                        studentId: String(r.student_id),
+                        grade: r.grade,
+                        room: r.room,
+                        no: parseInt(r.no, 10) || r.no,
+                        fullName: r.full_name,
+                        gender: r.gender || '1',
+                        status: r.status
+                    };
+                    return processStudentData(s);
+                });
+                window.isAllStudentsLoaded = true;
+                const allRooms = [...new Set(students.map(s => `${s.grade}/${s.room}`))];
+                allRooms.forEach(rk => { window.roomStudentsCache[rk] = true; });
+            }
+        } catch (e) {
+            console.warn("loadAllStudentsIfNeeded error:", e);
+        }
+    }
+    return students;
+}
+
 let deferredDataPromise = null;
 async function fetchDeferredDataOnce(forceFresh = false) {
     const db = getSupabase();
     if (db) {
         try {
-            const [trackingRes, exemptionsRes] = await Promise.all([
-                db.from('pk8_pk9').select('*'),
+            const [pk8Res, pk9Res, exemptionsRes] = await Promise.all([
+                db.from('pk8').select('*'),
+                db.from('pk9').select('*'),
                 db.from('exm').select('*')
             ]);
+            const combinedTrackingRows = [
+                ...((pk8Res && pk8Res.data) || []).map(r => ({ ...r, doc_type: 'ป.ค.8' })),
+                ...((pk9Res && pk9Res.data) || []).map(r => ({ ...r, doc_type: 'ป.ค.9' }))
+            ];
             atRiskTeachersCache = {};
-            documentsData = (trackingRes.data || []).map(t => ({
+            documentsData = combinedTrackingRows.map(t => ({
                 studentId: String(t.student_id),
                 documentType: `${t.doc_type}_ครั้งที่${t.notice_count}`,
                 signatureBase64: t.parent_sign || ''
             }));
-            (trackingRes.data || []).forEach(t => {
+            combinedTrackingRows.forEach(t => {
                 const hrTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.hr_name || u.name === t.hr_name) : null;
                 const saTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.sa_name || u.name === t.sa_name) : null;
                 const sId = String(t.student_id).trim();
@@ -482,13 +635,14 @@ async function fetchDeferredDataOnce(forceFresh = false) {
     }
 }
 
-async function fetchAllSupabaseRows(db, table, select = '*', orderCol = 'date') {
+async function fetchAllSupabaseRows(db, table, select = '*', orderCol = 'date', secondaryOrderCol = null) {
     let allRows = [];
     let from = 0;
     const pageSize = 1000;
     while (true) {
         let query = db.from(table).select(select).range(from, from + pageSize - 1);
         if (orderCol) query = query.order(orderCol, { ascending: true });
+        if (secondaryOrderCol) query = query.order(secondaryOrderCol, { ascending: true });
         const { data, error } = await query;
         if (error) throw error;
         if (!data || data.length === 0) break;
@@ -505,22 +659,41 @@ async function fetchStatsDataOnce(forceFresh = false) {
     if (!db) return;
     
     try {
-        const rows = await fetchAllSupabaseRows(db, 'att', 'date,student_id,status,grade,room', 'date');
+        let roomCheckRows = [];
+        try {
+            roomCheckRows = await fetchAllSupabaseRows(db, 'room_checks', 'date,grade,room,checked_by', 'date', 'grade');
+        } catch (rcErr) {
+            console.warn("room_checks query fallback:", rcErr);
+        }
+
+        const rows = await fetchAllSupabaseRows(db, 'att', 'date,student_id,status,grade,room', 'date', 'student_id');
         const logs = [];
         const datesSet = new Set();
         const monthsSet = new Set();
+        const roomChecksSet = new Set();
+
+        (roomCheckRows || []).forEach(rc => {
+            if (rc.date) {
+                datesSet.add(rc.date);
+                monthsSet.add(rc.date.substring(0, 7));
+                roomChecksSet.add(`${rc.date}_${rc.grade}/${rc.room}`);
+            }
+        });
         
         (rows || []).forEach(r => {
             const dateStr = r.date;
             if (!dateStr) return;
             datesSet.add(dateStr);
             monthsSet.add(dateStr.substring(0, 7));
+            roomChecksSet.add(`${dateStr}_${r.grade}/${r.room}`);
             const st = (typeof students !== 'undefined' && students) ? students.find(s => s.studentId === r.student_id) : null;
             logs.push({
                 date: dateStr,
                 studentId: r.student_id,
                 name: st ? st.fullName : '',
                 room: (st && st.grade) ? `${st.grade}/${st.room}` : `${r.grade}/${r.room}`,
+                grade: (st && st.grade) ? st.grade : r.grade,
+                roomNo: (st && st.room) ? st.room : r.room,
                 status: translateAbbreviationToStatus(r.status)
             });
         });
@@ -528,7 +701,8 @@ async function fetchStatsDataOnce(forceFresh = false) {
         allStatsData = {
             dates: Array.from(datesSet).sort(),
             availableMonths: Array.from(monthsSet).sort(),
-            logs: logs
+            logs: logs,
+            roomChecks: roomChecksSet
         };
         
         if (typeof updateAtRiskNoticeInTab === 'function') updateAtRiskNoticeInTab();
@@ -687,9 +861,10 @@ function calculateOverallStats() {
     document.getElementById("total-cut").innerText = totalCut;
     
     // อัปเดตกราฟโหลน้ำ (Water Jar)
+    const activeStudents = students.filter(s => String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99);
     const filteredStudents = activeGradeFilter === "ALL" 
-        ? students 
-        : students.filter(s => s.grade === activeGradeFilter);
+        ? activeStudents 
+        : activeStudents.filter(s => s.grade === activeGradeFilter);
         
     const allRoomsSet = new Set(filteredStudents.map(s => `${s.grade}/${s.room}`));
     const totalRoomsCount = allRoomsSet.size || 1;
@@ -783,7 +958,8 @@ function calculateOverallStats() {
         const status = todayLogsDetails[s.studentId];
         if (!status) return;
         
-        let label = `${s.fullName} (${s.grade}/${s.room})`;
+        let displayName = s.fullName || (s.no ? `เลขที่ ${s.no}` : s.studentId);
+        let label = `${displayName} (${s.grade}/${s.room})`;
         
         // ดึงสถิติขาด/สาย รวม
         let totalA = sStats[s.studentId] ? sStats[s.studentId].a : 0;
@@ -926,6 +1102,7 @@ function renderRooms() {
     
     const roomsMap = {};
     students.forEach(s => {
+        if (String(s.status || '').trim() === 'ออก' || Number(s.no) === 99) return;
         const key = `${s.grade}/${s.room}`;
         if (!roomsMap[key]) {
             roomsMap[key] = { grade: s.grade, room: s.room, totalCount: 0 };
@@ -1067,26 +1244,12 @@ window.switchCheckingDate = async function(newDate, targetGrade = null, targetRo
     if (db) {
         setLoader(true);
         try {
-            const { data, error } = await db.from('att').select('*').eq('date', currentCheckingDate);
-            if (error) throw error;
+            const [roomChecksRes, attendanceRes] = await Promise.all([
+                db.from('room_checks').select('*').eq('date', currentCheckingDate),
+                db.from('att').select('*').eq('date', currentCheckingDate)
+            ]);
             
-            todayLogs = {};
-            todayLogsDetails = {};
-            (data || []).forEach(r => {
-                const roomKey = `${r.grade}/${r.room}`;
-                if (!todayLogs[roomKey]) {
-                    todayLogs[roomKey] = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: 0 };
-                }
-                const st = translateAbbreviationToStatus(r.status);
-                if (st === 'มา') todayLogs[roomKey].Present++;
-                else if (st === 'ลา') todayLogs[roomKey].Leave++;
-                else if (st === 'ขาด') todayLogs[roomKey].Absent++;
-                else if (st === 'สาย') todayLogs[roomKey].Late++;
-                else if (st === 'โดด') todayLogs[roomKey].Cut++;
-                todayLogs[roomKey].Total++;
-                
-                todayLogsDetails[r.student_id] = st;
-            });
+            populateTodayAttendance(roomChecksRes ? roomChecksRes.data : [], attendanceRes ? attendanceRes.data : []);
             
             calculateOverallStats();
             renderRooms();
@@ -1106,12 +1269,29 @@ window.switchCheckingDate = async function(newDate, targetGrade = null, targetRo
 };
 
 /**
- * 3. หน้าลงเช็คชื่อรายห้อง (Check-in View) - มีการดึงประวัติมาแสดงคงสถานะเดิม
+ * 3. หน้าลงเช็คชื่อรายห้อง (Check-in View) - ดึงเฉพาะรายชื่อนักเรียนของห้องที่กดเข้ามา (On-Demand)
  */
-function openAttendanceCheck(grade, room) {
+async function openAttendanceCheck(grade, room) {
     selectedRoom = { grade, room };
     document.getElementById("attendance-title").innerText = `เช็คชื่อชั้น ${grade} ห้อง ${room}`;
     
+    // สลับมาหน้าเช็คชื่อทันที พร้อมแสดง loader ถ้ารายชื่อของห้องนี้ยังไม่เคยโหลด
+    switchView("attendance-check");
+
+    const listContainer = document.getElementById("attendance-students-list");
+    const hasNames = students.some(s => s.grade === grade && s.room === room && s.fullName && s.fullName.trim().length > 0);
+    if (!hasNames && listContainer) {
+        listContainer.innerHTML = `
+            <div style="text-align: center; padding: 40px; color: var(--text-muted);">
+                <i class="fa-solid fa-spinner fa-spin" style="font-size: 28px; color: var(--color-primary); margin-bottom: 12px;"></i>
+                <div style="font-size: 14px; font-weight: 600; color: var(--text-main);">กำลังดึงรายชื่อนักเรียนชั้น ${grade}/${room}...</div>
+            </div>
+        `;
+    }
+
+    // ดึงเฉพาะรายชื่อนักเรียนของห้องที่กดเข้ามา
+    await ensureRoomStudentsLoaded(grade, room);
+
     // ตั้งค่า Date Picker ภายในหน้าเช็คชื่อ (ปกิทินที่เหมือนหน้าแรก)
     const checkingDatePicker = document.getElementById("checking-date-picker");
     if (checkingDatePicker) {
@@ -1162,11 +1342,12 @@ function openAttendanceCheck(grade, room) {
             </div>
         ` : '';
         
-        let studentCount = typeof students !== 'undefined' ? students.filter(s => s.grade === grade && s.room === room).length : 0;
+        let activeRoomStudents = typeof students !== 'undefined' ? students.filter(s => s.grade === grade && s.room === room && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99) : [];
+        let studentCount = activeRoomStudents.length;
         
         let atRiskNotice = '';
         let hasAtRisk = false;
-        let roomStudents = typeof students !== 'undefined' ? students.filter(s => s.grade === grade && s.room === room) : [];
+        let roomStudents = activeRoomStudents;
         
         if (accumulatedStatsMap && Object.keys(accumulatedStatsMap).length > 0) {
             for (let i = 0; i < roomStudents.length; i++) {
@@ -1286,7 +1467,10 @@ function openAttendanceCheck(grade, room) {
         };
     }
     
-    const roomStudents = students.filter(s => s.grade === grade && s.room === room);
+    // กรองเฉพาะเด็กที่ยังศึกษาอยู่ ไม่รวมเด็กที่ 'ออก' หรือไม่มีชื่อ (ใช้เลขที่จริงจากฐานข้อมูล)
+    const roomStudents = students
+        .filter(s => s.grade === grade && s.room === room && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0)
+        .sort((a, b) => (Number(a.no) || 0) - (Number(b.no) || 0));
     
     // ตั้งค่าตัวแปรเริ่มต้น: ตรวจสอบว่าใน todayLogsDetails มีการบันทึกของเด็กคนนี้ในวันนี้แล้วหรือไม่
     // หากมีแล้วจะคงสถานะเช็คชื่อเดิมไว้ หากไม่มีจะให้ค่าเริ่มต้นเป็น "มา" เพื่อความสะดวกรวดเร็ว
@@ -1553,7 +1737,7 @@ window.downloadSummaryPreviewImage = async function() {
                         const imgData = canvas.toDataURL("image/png");
                         const grade = selectedRoom ? selectedRoom.grade : '';
                         const room = selectedRoom ? selectedRoom.room : '';
-                        const safeDate = currentCheckingDate || new Date().toISOString().slice(0,10);
+                        const safeDate = currentCheckingDate || (typeof window.getLocalDateString === 'function' ? window.getLocalDateString() : new Date().toISOString().slice(0,10));
                         
                         const a = document.createElement("a");
                         a.href = imgData;
@@ -1831,6 +2015,12 @@ async function saveAttendanceToSheet(pinCode, teacherName) {
         }
     });
     
+    // บันทึกห้องที่เช็คใน allStatsData.roomChecks
+    if (allStatsData) {
+        if (!allStatsData.roomChecks) allStatsData.roomChecks = new Set();
+        allStatsData.roomChecks.add(`${currentCheckingDate}_${selectedRoom.grade}/${selectedRoom.room}`);
+    }
+    
     // เพิ่มวันที่ในคอลเลกชันวันที่สถิติในแรมหากยังไม่มี
     if (allStatsData && !allStatsData.dates.includes(currentCheckingDate)) {
         allStatsData.dates.push(currentCheckingDate);
@@ -1843,22 +2033,45 @@ async function saveAttendanceToSheet(pinCode, teacherName) {
     renderRooms();
     showPreviewSummary();
     
-    // บันทึกลง Supabase Database ด้วยระบบ Atomic UPSERT ความเร็วสูง
+    // บันทึกลง Supabase Database ด้วยระบบประหยัดข้อมูล Sparse (ข ล ส ด) + room_checks
     const db = getSupabase();
     if (db) {
         try {
-            const rowsToUpsert = attendanceRecords.map(r => ({
+            // 1. บันทึก/อัปเดตสถานะห้องว่าเช็คแล้วใน room_checks
+            const roomCheckData = {
                 date: currentCheckingDate,
                 grade: selectedRoom.grade,
                 room: selectedRoom.room,
-                student_id: r.studentId,
-                status: translateStatusToAbbreviation(r.status)
-            }));
-            
-            const { error: upsertErr } = await db.from('att').upsert(rowsToUpsert, { onConflict: 'date,student_id' });
-            if (upsertErr) throw upsertErr;
+                checked_by: teacherName || (loggedInUser ? loggedInUser.name : ''),
+                updated_at: new Date().toISOString()
+            };
+            await db.from('room_checks').upsert(roomCheckData, { onConflict: 'date,grade,room' });
+
+            // 2. ล้างข้อมูล ข ล ส ด เดิมของห้องนี้ในวันนั้น เพื่อป้องกันสถานะเก่าตกค้าง (เช่น เช็ค ขาด แล้วเปลี่ยนเป็น มา)
+            await db.from('att').delete().match({
+                date: currentCheckingDate,
+                grade: selectedRoom.grade,
+                room: selectedRoom.room
+            });
+
+            // 3. กรองเฉพาะคนที่เป็น ข, ล, ส, ด (ไม่เซฟคนที่เป็น 'มา')
+            const nonPresentRows = attendanceRecords
+                .filter(r => r.status !== 'มา' && r.status !== 'ม')
+                .map(r => ({
+                    date: currentCheckingDate,
+                    grade: selectedRoom.grade,
+                    room: selectedRoom.room,
+                    student_id: r.studentId,
+                    status: translateStatusToAbbreviation(r.status)
+                }));
+
+            // ถ้ามีเด็กที่ ข ล ส ด ให้บันทึกเข้า att (ถ้ามาครบทุกคน nonPresentRows จะเป็น [] ไม่ต้องบันทึก)
+            if (nonPresentRows.length > 0) {
+                const { error: insertErr } = await db.from('att').insert(nonPresentRows);
+                if (insertErr) throw insertErr;
+            }
         } catch (dbErr) {
-            console.error("Supabase attendance atomic upsert error:", dbErr);
+            console.error("Supabase attendance sparse save error:", dbErr);
         }
     }
 }
@@ -1949,6 +2162,7 @@ async function renderSchoolTrendChart(logs, datesList) {
     const seriesLate = [];
     const seriesCut = [];
     
+    const selectedRoomFilter = document.getElementById("stats-room-select") ? document.getElementById("stats-room-select").value : "ALL";
     sortedDates.forEach(date => {
         let pCount = 0, lCount = 0, aCount = 0, lateCount = 0, cutCount = 0;
         logs.forEach(log => {
@@ -1961,6 +2175,26 @@ async function renderSchoolTrendChart(logs, datesList) {
                 else if (st === "โดด") cutCount++;
             }
         });
+
+        // คำนวณ pCount (ยอดมาเรียน) หากฐานข้อมูลเป็นแบบประหยัด ข ล ส ด
+        if (pCount === 0 && allStatsData && allStatsData.roomChecks && typeof students !== 'undefined' && students.length > 0) {
+            let totalStudentsInChecked = 0;
+            let checkedRoomCount = 0;
+            allStatsData.roomChecks.forEach(entry => {
+                if (entry.startsWith(date + '_')) {
+                    const rKey = entry.substring(date.length + 1);
+                    if (selectedRoomFilter === "ALL" || rKey === selectedRoomFilter) {
+                        const [g, rm] = rKey.split('/');
+                        totalStudentsInChecked += students.filter(s => s.grade === g && s.room === rm && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99).length;
+                        checkedRoomCount++;
+                    }
+                }
+            });
+            if (checkedRoomCount > 0) {
+                pCount = Math.max(0, totalStudentsInChecked - (lCount + aCount + lateCount + cutCount));
+            }
+        }
+
         seriesPresent.push(pCount);
         seriesLeave.push(lCount);
         seriesAbsent.push(aCount);
@@ -2052,9 +2286,10 @@ function renderAccumulatedStats(logs, targetRoom) {
     const tbody = document.getElementById("stats-accumulated-tbody");
     tbody.innerHTML = "";
     
-    let targetStudents = students;
+    const activeStudents = students.filter(s => String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
+    let targetStudents = activeStudents;
     if (targetRoom !== "ALL") {
-        targetStudents = students.filter(s => `${s.grade}/${s.room}` === targetRoom);
+        targetStudents = activeStudents.filter(s => `${s.grade}/${s.room}` === targetRoom);
     }
     
     const countsMap = {};
@@ -2075,6 +2310,29 @@ function renderAccumulatedStats(logs, targetRoom) {
             else if (st === "ขาด") countsMap[log.studentId].Absent++;
             else if (st === "สาย") countsMap[log.studentId].Late++;
             else if (st === "โดด") countsMap[log.studentId].Cut++;
+        }
+    });
+
+    // คำนวณ Present สำหรับระบบประหยัด (หักลบจากจำนวนวันที่ห้องได้รับการเช็คชื่อ)
+    const selectedMonth = document.getElementById("stats-month-select") ? document.getElementById("stats-month-select").value : "ALL";
+    const roomCheckedDays = {};
+    if (allStatsData && allStatsData.roomChecks) {
+        allStatsData.roomChecks.forEach(entry => {
+            const [dateStr, rKey] = entry.split('_');
+            const logMonth = dateStr.substring(0, 7);
+            if (selectedMonth === "ALL" || logMonth === selectedMonth) {
+                if (!roomCheckedDays[rKey]) roomCheckedDays[rKey] = new Set();
+                roomCheckedDays[rKey].add(dateStr);
+            }
+        });
+    }
+
+    Object.keys(countsMap).forEach(id => {
+        const item = countsMap[id];
+        const totalCheckedDays = roomCheckedDays[item.room] ? roomCheckedDays[item.room].size : 0;
+        const nonPresent = item.Leave + item.Absent + item.Late + item.Cut;
+        if (item.Present === 0 && totalCheckedDays > 0) {
+            item.Present = Math.max(0, totalCheckedDays - nonPresent);
         }
     });
     
@@ -2169,16 +2427,17 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
     
     const sortedDates = datesList.sort();
     
+    const activeStudents = students.filter(s => String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
     let roomStudents = [];
     if (targetRoom === "ALL") {
-        roomStudents = students.slice().sort((a, b) => {
+        roomStudents = activeStudents.slice().sort((a, b) => {
             const roomA = `${a.grade}/${a.room}`;
             const roomB = `${b.grade}/${b.room}`;
             if (roomA !== roomB) return roomA.localeCompare(roomB, 'th', { numeric: true });
             return a.no - b.no;
         });
     } else {
-        roomStudents = students.filter(s => `${s.grade}/${s.room}` === targetRoom).sort((a,b) => a.no - b.no);
+        roomStudents = activeStudents.filter(s => `${s.grade}/${s.room}` === targetRoom).sort((a,b) => a.no - b.no);
     }
     
     if (roomStudents.length === 0) {
@@ -2214,6 +2473,8 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
     logs.forEach(log => {
         logsLookup[`${log.studentId}_${log.date}`] = log.status;
     });
+
+    const roomChecksSet = (allStatsData && allStatsData.roomChecks) ? allStatsData.roomChecks : new Set();
     
     let bodyHtml = "";
     roomStudents.forEach((s, index) => {
@@ -2223,6 +2484,7 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
         
         sortedDates.forEach(date => {
             const status = logsLookup[`${s.studentId}_${date}`] || "";
+            const isRoomChecked = roomChecksSet.has(`${date}_${s.grade}/${s.room}`);
             let statusChar = "";
             let classStyle = "";
             
@@ -2233,6 +2495,9 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
                 else if (st === "ขาด") { statusChar = "ข"; classStyle = "status-absent"; }
                 else if (st === "สาย") { statusChar = "ส"; classStyle = "status-late"; }
                 else if (st === "โดด") { statusChar = "ด"; classStyle = "status-cut"; }
+            } else if (isRoomChecked) {
+                statusChar = "ม";
+                classStyle = "status-present";
             } else {
                 statusChar = "-";
                 classStyle = "status-none";
@@ -2252,297 +2517,108 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
     if (sortedDates.length === 0) {
         table.innerHTML = '<tr><td style="padding: 30px; color: var(--text-muted);">ไม่พบประวัติการเช็คชื่อของห้องนี้ในรอบเดือนที่เลือก</td></tr>';
     }
+
+    if (tableId === "stats-daily-grid-table") {
+        syncTopScrollbar('stats-daily-table-wrap', 'stats-daily-top-scroll-wrap', 'stats-daily-top-scroll-inner', 'stats-daily-top-scroll-container');
+    }
+}
+
+// ฟังก์ชันเลื่อนดูตารางแนวนอนและซิงค์สกอร์บาร์ด้านบน
+window.scrollDailyTable = function(delta, tableWrapId) {
+    const tableWrap = document.getElementById(tableWrapId);
+    if (tableWrap) {
+        tableWrap.scrollBy({ left: delta, behavior: 'smooth' });
+    }
+};
+
+window.syncTopScrollbar = function(tableWrapId, topScrollWrapId, topInnerId, containerId) {
+    const tableWrap = document.getElementById(tableWrapId);
+    const topScrollWrap = document.getElementById(topScrollWrapId);
+    const topInner = document.getElementById(topInnerId);
+    const container = document.getElementById(containerId);
+    if (!tableWrap || !topScrollWrap || !topInner || !container) return;
+
+    bindTwoWayScroll(tableWrapId, topScrollWrapId);
+
+    const updateWidth = () => {
+        const table = tableWrap.querySelector('table');
+        if (!table) return;
+        const scrollWidth = table.scrollWidth || tableWrap.scrollWidth;
+        const clientWidth = tableWrap.clientWidth;
+
+        if (scrollWidth > clientWidth + 10) {
+            topInner.style.width = scrollWidth + 'px';
+            container.style.display = 'block';
+            topScrollWrap.scrollLeft = tableWrap.scrollLeft;
+        } else {
+            container.style.display = 'none';
+        }
+    };
+
+    requestAnimationFrame(() => {
+        updateWidth();
+        setTimeout(updateWidth, 120);
+    });
+};
+
+function bindTwoWayScroll(tableWrapId, topScrollWrapId) {
+    const tableWrap = document.getElementById(tableWrapId);
+    const topScrollWrap = document.getElementById(topScrollWrapId);
+    if (!tableWrap || !topScrollWrap) return;
+    if (tableWrap._topScrollBound) return;
+    tableWrap._topScrollBound = true;
+
+    let isSyncingTop = false;
+    let isSyncingBottom = false;
+
+    topScrollWrap.addEventListener('scroll', () => {
+        if (isSyncingBottom) {
+            isSyncingBottom = false;
+            return;
+        }
+        isSyncingTop = true;
+        tableWrap.scrollLeft = topScrollWrap.scrollLeft;
+    }, { passive: true });
+
+    tableWrap.addEventListener('scroll', () => {
+        if (isSyncingTop) {
+            isSyncingTop = false;
+            return;
+        }
+        isSyncingBottom = true;
+        topScrollWrap.scrollLeft = tableWrap.scrollLeft;
+    }, { passive: true });
+
+    if (window.ResizeObserver) {
+        const ro = new ResizeObserver(() => {
+            const table = tableWrap.querySelector('table');
+            if (!table) return;
+            const scrollWidth = table.scrollWidth || tableWrap.scrollWidth;
+            const clientWidth = tableWrap.clientWidth;
+            const topInner = topScrollWrap.firstElementChild;
+            const container = topScrollWrap.parentElement;
+            if (scrollWidth > clientWidth + 10) {
+                if (topInner) topInner.style.width = scrollWidth + 'px';
+                if (container) container.style.display = 'block';
+            } else {
+                if (container) container.style.display = 'none';
+            }
+        });
+        ro.observe(tableWrap);
+    }
 }
 
 /**
- * 8. เมนูบันทึกความประพฤติ (Misconduct View)
+ * 8. เมนูบันทึกความประพฤติ (Misconduct View) - ย้ายไปจัดการที่ misconduct.html แล้ว
  */
-async function fetchAndRenderMisconducts() {
-    // โหลดความประพฤติจากเซิร์ฟเวอร์หากยังไม่มีประวัติในหน่วยความจำ
-    if (misconductLogs.length === 0) {
-        setLoader(true);
-        try {
-            await fetchMisconductDataOnce();
-        } catch (e) {
-            console.error("fetchAndRenderMisconducts error:", e);
-            showToast("ไม่สามารถโหลดระบบความประพฤติได้", "error");
-        } finally {
-            setLoader(false);
-        }
-    }
-    renderMisconductTable();
-}
-
-async function fetchMisconductDataOnce(forceFresh = false) {
-    const db = getSupabase();
-    if (!db) return;
-    try {
-        const { data, error } = await db.from('mis').select('*').order('date', { ascending: false });
-        if (error) throw error;
-        misconductLogs = (data || []).map(r => {
-            const st = (typeof students !== 'undefined' && students) ? students.find(s => s.studentId === r.student_id) : null;
-            return {
-                id: r.id,
-                date: r.date,
-                studentId: r.student_id,
-                name: st ? st.fullName : '-',
-                grade: st ? st.grade : (r.grade || '-'),
-                room: st ? st.room : (r.room || '-'),
-                description: r.description,
-                recorder: r.recorder,
-                resolved: !!r.resolved,
-                resolution: r.resolution || ""
-            };
-        });
-    } catch (e) {
-        console.error("Supabase fetchMisconductDataOnce error:", e);
-    }
-}
-
-function renderMisconductTable() {
-    const tbody = document.getElementById("misconduct-table-tbody");
-    tbody.innerHTML = "";
-    
-    // กรองข้อมูลตาม Dropdown
-    const filterVal = document.getElementById("misconduct-filter-select") ? document.getElementById("misconduct-filter-select").value : "ALL";
-    let displayLogs = misconductLogs;
-    if (filterVal === "RESOLVED") {
-        displayLogs = misconductLogs.filter(log => log.resolved);
-    } else if (filterVal === "UNRESOLVED") {
-        displayLogs = misconductLogs.filter(log => !log.resolved);
-    }
-    
-    if (displayLogs.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="8" class="txt-center" style="color: var(--text-muted); padding: 30px;">ไม่มีบันทึกข้อมูลการทำความผิด</td></tr>';
-        return;
-    }
-    
-    displayLogs.forEach((item, index) => {
-        const tr = document.createElement("tr");
-        
-        const dateParts = item.date.split("-");
-        const formattedDate = dateParts.length === 3 ? `${dateParts[2]}/${dateParts[1]}/${dateParts[0]}` : item.date;
-        
-        // ค้นหาชื่อเต็มของครูผู้แจ้งจากรหัสครู (เช่น T014 -> ชื่อครู)
-        const recorderTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === item.recorder || u.name === item.recorder) : null;
-        const displayRecorderName = recorderTeacher ? recorderTeacher.name : (item.recorder || 'ครูผู้สอน');
-        
-        tr.innerHTML = `
-            <td class="txt-center">
-                <button type="button" class="btn-toggle-resolve" data-id="${item.id}" style="background: none; border: none; cursor: pointer; color: ${item.resolved ? 'var(--color-success)' : '#cbd5e1'}; font-size: 24px; padding: 0; display: flex; align-items: center; justify-content: center; margin: 0 auto; transition: 0.2s;">
-                    <i class="fa-${item.resolved ? 'solid fa-square-check' : 'regular fa-square'}" style="pointer-events: none;"></i>
-                </button>
-            </td>
-            <td class="txt-center row-clickable">${index + 1}</td>
-            <td class="row-clickable" style="white-space: nowrap;"><strong>${item.name}</strong></td>
-            <td class="row-clickable">${item.grade}/${item.room}</td>
-            <td class="row-clickable">${formattedDate}</td>
-            <td class="row-clickable" style="max-width: 120px;"><div style="font-size: 13px; color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${item.description}</div></td>
-            <td class="row-clickable" style="max-width: 120px;"><div style="font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${displayRecorderName}">${displayRecorderName}</div></td>
-            <td class="row-clickable" style="max-width: 120px;"><div style="font-size: 13px; color: ${item.resolution ? '#166534' : 'var(--text-muted)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${item.resolution || '-'}</div></td>
-        `;
-        
-        // เมื่อคลิกที่ส่วนใดๆ ของแถว (ยกเว้น checkbox) ให้เปิดหน้าต่างรายละเอียด
-        tr.querySelectorAll('.row-clickable').forEach(td => {
-            td.style.cursor = "pointer";
-            td.onclick = () => {
-                document.getElementById("detail-misconduct-student").innerText = `${item.name} (${item.grade}/${item.room})`;
-                document.getElementById("detail-misconduct-date").innerText = formattedDate;
-                document.getElementById("detail-misconduct-desc").innerText = item.description;
-                document.getElementById("detail-misconduct-reporter").innerText = displayRecorderName;
-                
-                const resolutionGroup = document.getElementById("detail-misconduct-resolution-group");
-                if (item.resolved && item.resolution) {
-                    document.getElementById("detail-misconduct-resolution").innerText = item.resolution;
-                    resolutionGroup.style.display = "block";
-                } else {
-                    resolutionGroup.style.display = "none";
-                }
-                
-                document.getElementById("modal-misconduct-details").classList.add("active");
-            };
-        });
-        
-        const btnToggle = tr.querySelector(".btn-toggle-resolve");
-        btnToggle.onclick = (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            
-            const id = btnToggle.getAttribute("data-id");
-            const newStatus = !item.resolved;
-            
-            const modal = document.getElementById("modal-misconduct-resolve");
-            const title = document.getElementById("misconduct-resolve-title");
-            const inputGroup = document.getElementById("misconduct-resolve-input-group");
-            const confirmText = document.getElementById("misconduct-resolve-confirm-text");
-            const input = document.getElementById("misconduct-resolution-input");
-            
-            input.value = ""; // เคลียร์ข้อความเดิม
-            
-            if (newStatus) {
-                title.innerText = "บันทึกการแก้ไขความประพฤติ";
-                inputGroup.style.display = "block";
-                confirmText.style.display = "none";
-            } else {
-                title.innerText = "ยกเลิกการแก้ไขความประพฤติ?";
-                inputGroup.style.display = "none";
-                confirmText.style.display = "block";
-            }
-            
-            modal.classList.add("active");
-            
-            document.getElementById("btn-cancel-misconduct-resolve").onclick = () => {
-                modal.classList.remove("active");
-            };
-            
-            document.getElementById("btn-submit-misconduct-resolve").onclick = () => {
-                let resolutionText = "";
-                if (newStatus) {
-                    resolutionText = input.value.trim();
-                    if (!resolutionText) {
-                        showToast("กรุณาระบุรายละเอียดการแก้ไข", "error");
-                        return;
-                    }
-                }
-                
-                modal.classList.remove("active");
-                
-                openPinModal("ป้อนรหัสแอดมิน / ครูปกครอง", "STUDENT_AFFAIRS", async (pin, userName) => {
-                    item.resolved = newStatus;
-                    if (newStatus) {
-                        const dateStr = new Date().toLocaleDateString('en-GB'); // DD/MM/YYYY
-                        item.resolution = `${resolutionText} (${userName}, ${dateStr})`;
-                    } else {
-                        item.resolution = "";
-                    }
-                    
-                    renderMisconductTable();
-                    
-                    const db = getSupabase();
-                    if (db) {
-                        try {
-                            const { error: dbErr } = await db.from('mis').update({
-                                resolved: newStatus,
-                                resolution: item.resolution
-                            }).eq('id', id);
-                            if (dbErr) throw dbErr;
-                            showToast("อัปเดตสถานะความประพฤติเรียบร้อย ⚡");
-                        } catch (err) {
-                            console.error("Supabase toggle resolve error:", err);
-                        }
-                    }
-                });
-            };
-        };
-        
-        tbody.appendChild(tr);
-    });
-}
-
-function handleMisconductSearch(query) {
-    selectedMisconductStudent = null;
-    document.getElementById("selected-student-display").classList.add("hidden");
-    
-    const dropdown = document.getElementById("misconduct-student-dropdown");
-    dropdown.innerHTML = "";
-    
-    if (!query.trim()) {
-        dropdown.classList.remove("active");
-        return;
-    }
-    
-    const filtered = students.filter(s => 
-        s.fullName.includes(query) || (s.studentId && s.studentId.includes(query))
-    ).slice(0, 15);
-    
-    if (filtered.length === 0) {
-        dropdown.innerHTML = '<div class="dropdown-item" style="color: var(--text-muted); cursor: default;">ไม่พบนักเรียน</div>';
-    } else {
-        filtered.forEach(s => {
-            const div = document.createElement("div");
-            div.className = "dropdown-item";
-            div.innerText = `${s.studentId} - ${s.fullName} (${s.grade}/${s.room})`;
-            div.onclick = () => {
-                selectStudentForMisconduct(s);
-            };
-            dropdown.appendChild(div);
-        });
-    }
-    dropdown.classList.add("active");
-}
-
-function selectStudentForMisconduct(student) {
-    selectedMisconductStudent = student;
-    
-    const display = document.getElementById("selected-student-display");
-    display.querySelector("strong").innerText = `${student.fullName} (ชั้น ${student.grade}/${student.room})`;
-    display.classList.remove("hidden");
-    
-    document.getElementById("misconduct-student-search").value = student.fullName;
-    document.getElementById("misconduct-student-dropdown").classList.remove("active");
-}
-
-async function submitMisconduct(pinCode, userName = null) {
-    const dateInput = document.getElementById("misconduct-date-input").value;
-    const descInput = document.getElementById("misconduct-desc-input").value;
-    const searchInput = document.getElementById("misconduct-student-search").value.trim();
-    
-    if (!dateInput || !searchInput || !descInput.trim()) {
-        showToast("กรุณากรอกข้อมูลบันทึกความประพฤติให้ครบถ้วน", "error");
-        return;
-    }
-    
-    setLoader(true);
-    const newId = "M" + Math.random().toString(36).substring(2, 6).toUpperCase();
-    const studentId = selectedMisconductStudent ? selectedMisconductStudent.studentId : "-";
-    
-    // ดึงข้อมูลครูผู้แจ้งอย่างถูกต้องตามชื่อและรหัส PIN ของครูที่เข้าสู่ระบบ
-    let activeTeacher = null;
-    if (userName) {
-        activeTeacher = users.find(u => u.name === userName);
-    }
-    if (!activeTeacher && pinCode) {
-        activeTeacher = users.find(u => String(u.pin) === String(pinCode));
-    }
-    if (!activeTeacher && typeof loggedInUser !== 'undefined' && loggedInUser) {
-        activeTeacher = loggedInUser;
-    }
-    
-    const teacherCode = (activeTeacher && activeTeacher.code) ? activeTeacher.code : (activeTeacher ? activeTeacher.name : "T001");
-    
-    const db = getSupabase();
-    if (db) {
-        try {
-            const { error: dbErr } = await db.from('mis').insert({
-                id: newId,
-                date: dateInput,
-                student_id: studentId,
-                description: descInput,
-                recorder: teacherCode,
-                resolved: false,
-                resolution: ""
-            });
-            if (dbErr) throw dbErr;
-            
-            showToast("เพิ่มบันทึกความประพฤติสำเร็จ ⚡");
-            document.getElementById("modal-add-misconduct").classList.remove("active");
-            document.getElementById("misconduct-desc-input").value = "";
-            document.getElementById("misconduct-student-search").value = "";
-            document.getElementById("selected-student-display").classList.add("hidden");
-            selectedMisconductStudent = null;
-            
-            await fetchMisconductDataOnce(true);
-            renderMisconductTable();
-            if (typeof renderAtRiskStudents === 'function') renderAtRiskStudents();
-        } catch (e) {
-            console.error("Supabase submitMisconduct error:", e);
-            showToast("เกิดข้อผิดพลาดในการบันทึกความประพฤติ", "error");
-        } finally {
-            setLoader(false);
-        }
-    } else {
-        setLoader(false);
-    }
+function escapeHtml(text) {
+    if (text === null || text === undefined) return '';
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
 }
 
 /**
@@ -2594,8 +2670,8 @@ function handleRegisterSubmit() {
         return;
     }
     
-    if (!pinVal || pinVal.length !== 4 || isNaN(pinVal)) {
-        showToast("กรุณากรอกรหัส PIN เป็นตัวเลข 4 หลัก", "error");
+    if (!/^[0-9]{4}$/.test(pinVal)) {
+        showToast("กรุณากรอกรหัส PIN เป็นตัวเลข 4 หลัก (0-9 เท่านั้น)", "error");
         return;
     }
     
@@ -3018,6 +3094,10 @@ window.handleNoticeClick = function(studentId, fullName, gradeRoom, docType, ful
 };
 
 function processNoticeClick(studentId, fullName, gradeRoom, docType, fullDocType, role, name, explicitCount) {
+    if (!fullName) {
+        const found = (typeof students !== 'undefined' && students) ? students.find(s => s.studentId === studentId) : null;
+        if (found && found.fullName) fullName = found.fullName;
+    }
     const parsedNoticeCount = explicitCount ? parseInt(explicitCount, 10) : extractNoticeCount(fullDocType, 1);
     const backendKey = `${studentId}|${docType}|ครั้งที่${parsedNoticeCount}`;
     
@@ -3358,27 +3438,16 @@ function switchView(viewName) {
         document.getElementById("menu-stats")?.classList.add("active");
         document.getElementById("view-stats")?.classList.add("active");
         
-        populateStatsRoomDropdown();
-        fetchAndRenderStats();
+        loadAllStudentsIfNeeded().then(() => {
+            populateStatsRoomDropdown();
+            fetchAndRenderStats();
+        });
     } else if (viewName === "misconduct") {
         window.location.href = "misconduct.html";
         return;
     } else if (viewName === "at-risk") {
-        document.getElementById("menu-at-risk")?.classList.add("active");
-        document.getElementById("view-at-risk")?.classList.add("active");
-        
-        // รีเซ็ตตัวกรองห้องและประเภทกลับเป็นแสดงทั้งหมด (ALL) เมื่อเข้าสู่หน้าติดตาม นร
-        const roomFilterSelect = document.getElementById('at-risk-room-filter');
-        if (roomFilterSelect && !window.preserveTrackingRoomFilter) {
-            roomFilterSelect.value = "ALL";
-        }
-        const statusFilterSelect = document.getElementById('at-risk-filter');
-        if (statusFilterSelect && !window.preserveTrackingRoomFilter) {
-            statusFilterSelect.value = "all";
-        }
-        window.preserveTrackingRoomFilter = false;
-        
-        renderAtRiskStudents();
+        window.location.href = "at-risk.html";
+        return;
     } else if (viewName === "pk11") {
         window.location.href = "pk11.html";
         return;
@@ -3472,6 +3541,7 @@ window.renderAtRiskStudents = async function() {
     // 2. คำนวณสถิติ
     const countsMap = {};
     students.forEach(s => {
+        if (String(s.status || '').trim() === 'ออก' || Number(s.no) === 99) return;
         const acc = accumulatedStatsMap[s.studentId] || {};
         countsMap[s.studentId] = {
             studentId: s.studentId,
@@ -3894,18 +3964,19 @@ window.saveAtRiskTeachers = async function() {
             const saCode = saTeacher ? (saTeacher.code || saTeacher.name) : (saved.sa || '');
 
             // Upload signatures to Supabase Storage if they are in Base64 format
-            const hrSignUrl = await uploadSignatureToSupabase(saved.hrSign, 'pk8_pk9', `${sId}_${dType}_${nCount}_hr`);
-            const saSignUrl = await uploadSignatureToSupabase(saved.saSign, 'pk8_pk9', `${sId}_${dType}_${nCount}_sa`);
-            const parentSignUrl = await uploadSignatureToSupabase(saved.parentSign, 'pk8_pk9', `${sId}_${dType}_${nCount}_parent`);
+            const isPk8 = dType.includes('8');
+            const targetTable = isPk8 ? 'pk8' : 'pk9';
+            const hrSignUrl = await uploadSignatureToSupabase(saved.hrSign, targetTable, `${sId}_${nCount}_hr`);
+            const saSignUrl = await uploadSignatureToSupabase(saved.saSign, targetTable, `${sId}_${nCount}_sa`);
+            const parentSignUrl = await uploadSignatureToSupabase(saved.parentSign, targetTable, `${sId}_${nCount}_parent`);
 
             saved.hrSign = hrSignUrl;
             saved.saSign = saSignUrl;
             saved.parentSign = parentSignUrl;
             saved.signatureBase64 = parentSignUrl;
 
-            const { error: dbErr } = await db.from('pk8_pk9').upsert({
+            const { error: dbErr } = await db.from(targetTable).upsert({
                 student_id: sId,
-                doc_type: dType,
                 notice_count: nCount,
                 hr_name: hrCode,
                 sa_name: saCode,
@@ -3914,12 +3985,13 @@ window.saveAtRiskTeachers = async function() {
                 reason: saved.reason || '',
                 hr_sign: hrSignUrl,
                 sa_sign: saSignUrl,
-                parent_sign: parentSignUrl
-            });
+                parent_sign: parentSignUrl,
+                updated_at: new Date().toISOString()
+            }, { onConflict: 'student_id,notice_count' });
             if (dbErr) throw dbErr;
             showToast(`บันทึกข้อมูล ${dType} (ครั้งที่ ${nCount}) ลงฐานข้อมูลสำเร็จ ⚡`, "success");
         } catch (err) {
-            console.error("Supabase pk8_pk9 save error:", err);
+            console.error("Supabase pk8/pk9 save error:", err);
             showToast("เกิดข้อผิดพลาดในการบันทึกข้อมูล", "error");
         }
     }
@@ -3971,7 +4043,7 @@ async function uploadSignatureToSupabase(dataUrl, folder = 'misc', filename = ''
         }
         
         const { data: publicData } = db.storage.from('signatures').getPublicUrl(filePath);
-        return (publicData && publicData.publicUrl) ? publicData.publicUrl : dataUrl;
+        return (publicData && publicData.publicUrl) ? `${publicData.publicUrl}?t=${Date.now()}` : dataUrl;
     } catch (err) {
         console.error("uploadSignatureToSupabase error:", err);
         return dataUrl;
@@ -3990,39 +4062,40 @@ window.migrateExistingSignaturesToStorage = async function() {
     setLoader(true);
     let convertedCount = 0;
     try {
-        // 1. แปลงใน pk8_pk9
-        const { data: pkRows, error: pkErr } = await db.from('pk8_pk9').select('*');
-        if (!pkErr && pkRows) {
-            for (const row of pkRows) {
-                let updated = false;
-                let hrSign = row.hr_sign;
-                let saSign = row.sa_sign;
-                let parentSign = row.parent_sign;
+        // 1. แปลงใน pk8 และ pk9
+        for (const tbl of ['pk8', 'pk9']) {
+            const { data: pkRows, error: pkErr } = await db.from(tbl).select('*');
+            if (!pkErr && pkRows) {
+                for (const row of pkRows) {
+                    let updated = false;
+                    let hrSign = row.hr_sign;
+                    let saSign = row.sa_sign;
+                    let parentSign = row.parent_sign;
 
-                if (hrSign && hrSign.startsWith('data:image')) {
-                    hrSign = await uploadSignatureToSupabase(hrSign, 'pk8_pk9', `${row.student_id}_${row.doc_type}_${row.notice_count}_hr`);
-                    updated = true;
-                }
-                if (saSign && saSign.startsWith('data:image')) {
-                    saSign = await uploadSignatureToSupabase(saSign, 'pk8_pk9', `${row.student_id}_${row.doc_type}_${row.notice_count}_sa`);
-                    updated = true;
-                }
-                if (parentSign && parentSign.startsWith('data:image')) {
-                    parentSign = await uploadSignatureToSupabase(parentSign, 'pk8_pk9', `${row.student_id}_${row.doc_type}_${row.notice_count}_parent`);
-                    updated = true;
-                }
+                    if (hrSign && hrSign.startsWith('data:image')) {
+                        hrSign = await uploadSignatureToSupabase(hrSign, tbl, `${row.student_id}_${row.notice_count}_hr`);
+                        updated = true;
+                    }
+                    if (saSign && saSign.startsWith('data:image')) {
+                        saSign = await uploadSignatureToSupabase(saSign, tbl, `${row.student_id}_${row.notice_count}_sa`);
+                        updated = true;
+                    }
+                    if (parentSign && parentSign.startsWith('data:image')) {
+                        parentSign = await uploadSignatureToSupabase(parentSign, tbl, `${row.student_id}_${row.notice_count}_parent`);
+                        updated = true;
+                    }
 
-                if (updated) {
-                    await db.from('pk8_pk9').update({
-                        hr_sign: hrSign,
-                        sa_sign: saSign,
-                        parent_sign: parentSign
-                    }).match({
-                        student_id: row.student_id,
-                        doc_type: row.doc_type,
-                        notice_count: row.notice_count
-                    });
-                    convertedCount++;
+                    if (updated) {
+                        await db.from(tbl).update({
+                            hr_sign: hrSign,
+                            sa_sign: saSign,
+                            parent_sign: parentSign
+                        }).match({
+                            student_id: row.student_id,
+                            notice_count: row.notice_count
+                        });
+                        convertedCount++;
+                    }
                 }
             }
         }
@@ -4609,6 +4682,11 @@ window.saveSignature = function() {
     const canvas = document.getElementById('signature-pad');
     if (!canvas) return;
 
+    if (!signaturePad || signaturePad.isEmpty()) {
+        if (typeof showToast === 'function') showToast("กรุณาวาดลายเซ็นก่อนกดยืนยัน", "warning");
+        return;
+    }
+
     // บันทึกภาพลายเซ็นตามขนาดสเกลที่ผู้ใช้ปรับไว้ใน Canvas อย่างแม่นยำ
     const dataUrl = getTrimmedSignatureDataUrl(canvas);
 
@@ -4685,14 +4763,16 @@ window.saveDocumentData = async function() {
     const db = getSupabase();
     if (db) {
         try {
-            const uploadedSigUrl = await uploadSignatureToSupabase(sig, 'pk8_pk9', `${studentId}_${docType}_${noticeCount}_parent`);
+            const isPk8 = docType.includes('8');
+            const targetTable = isPk8 ? 'pk8' : 'pk9';
+            const uploadedSigUrl = await uploadSignatureToSupabase(sig, targetTable, `${studentId}_${noticeCount}_parent`);
 
-            const { error: dbErr } = await db.from('pk8_pk9').upsert({
+            const { error: dbErr } = await db.from(targetTable).upsert({
                 student_id: studentId,
-                doc_type: docType,
                 notice_count: noticeCount,
-                parent_sign: uploadedSigUrl
-            });
+                parent_sign: uploadedSigUrl,
+                updated_at: new Date().toISOString()
+            }, { onConflict: 'student_id,notice_count' });
             if (dbErr) throw dbErr;
             
             showToast(`บันทึกลายเซ็นผู้ปกครอง ${docType} (ครั้งที่ ${noticeCount}) สำเร็จ ⚡`, "success");
@@ -4855,6 +4935,58 @@ window.exportDocumentToPdf = async function() {
     }
 };
 
+window.tintAllSignatures = async function() {
+    const container = document.getElementById('document-print-area');
+    if (!container) return;
+    
+    const images = container.querySelectorAll('img');
+    const promises = Array.from(images).map(img => {
+        const alt = img.getAttribute('alt') || '';
+        if (alt.includes('โลโก้') || img.src === (typeof SCHOOL_LOGO_BASE64 !== 'undefined' ? SCHOOL_LOGO_BASE64 : '')) {
+            return Promise.resolve();
+        }
+        if (img.src && img.src.startsWith('data:image')) {
+            return new Promise((resolve) => {
+                const tempImg = new Image();
+                tempImg.crossOrigin = "Anonymous";
+                tempImg.onload = function() {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = tempImg.width;
+                    canvas.height = tempImg.height;
+                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                    
+                    ctx.drawImage(tempImg, 0, 0);
+                    
+                    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                    const data = imageData.data;
+                    
+                    for (let i = 0; i < data.length; i += 4) {
+                        if (data[i + 3] > 0) {
+                            const r = data[i], g = data[i+1], b = data[i+2];
+                            const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+                            // Change dark pixels to standard blue #0000FF
+                            if (luminance < 150) {
+                                data[i] = 0;
+                                data[i + 1] = 0;
+                                data[i + 2] = 255;
+                            }
+                        }
+                    }
+                    
+                    ctx.putImageData(imageData, 0, 0);
+                    img.src = canvas.toDataURL('image/png');
+                    resolve();
+                };
+                tempImg.onerror = resolve;
+                tempImg.src = img.src;
+            });
+        }
+        return Promise.resolve();
+    });
+    
+    await Promise.all(promises);
+};
+
 window.printDocument = function() {
     const printContents = document.getElementById("document-print-area")?.innerHTML;
     if (!printContents) return;
@@ -4985,6 +5117,7 @@ document.addEventListener("DOMContentLoaded", () => {
         document.getElementById("tab-content-accumulated").classList.remove("active");
         activeStatsTab = "daily";
         fetchAndRenderStats();
+        syncTopScrollbar('stats-daily-table-wrap', 'stats-daily-top-scroll-wrap', 'stats-daily-top-scroll-inner', 'stats-daily-top-scroll-container');
     };
     
     document.getElementById("stats-month-select").onchange = () => fetchAndRenderStats();
@@ -5146,7 +5279,7 @@ document.addEventListener("DOMContentLoaded", () => {
     window.triggerAdminFlow = triggerAdminFlow;
     
     document.getElementById("menu-admin").onclick = triggerAdminFlow;
-    if (document.getElementById("shortcut-shortcut-admin") || document.getElementById("shortcut-admin")) {
+    if (document.getElementById("shortcut-admin")) {
         const scAdmin = document.getElementById("shortcut-admin");
         if (scAdmin) scAdmin.onclick = triggerAdminFlow;
     }
@@ -5172,8 +5305,10 @@ document.addEventListener("DOMContentLoaded", () => {
             const db = getSupabase();
             if (db) {
                 try {
-                    const { error } = await db.from('att').delete().neq('id', 0);
-                    if (error) throw error;
+                    await Promise.all([
+                        db.from('att').delete().neq('id', 0),
+                        db.from('room_checks').delete().neq('date', '')
+                    ]);
                     showToast("ล้างประวัติเวลาเรียนทั้งหมดเรียบร้อยแล้ว ⚡");
                     document.getElementById("modal-admin").classList.remove("active");
                     await loadInitialData();
@@ -5220,6 +5355,20 @@ document.addEventListener("DOMContentLoaded", () => {
     const btnSubmitMisconduct = document.getElementById("btn-submit-misconduct");
     if (btnSubmitMisconduct) {
         btnSubmitMisconduct.onclick = () => {
+            const dateInput = document.getElementById("misconduct-date-input")?.value;
+            const descInput = document.getElementById("misconduct-desc-input")?.value.trim();
+            const searchInput = document.getElementById("misconduct-student-search")?.value.trim();
+
+            if (!dateInput || !searchInput || !descInput) {
+                showToast("กรุณากรอกข้อมูลบันทึกความประพฤติให้ครบถ้วน", "error");
+                return;
+            }
+
+            if (!selectedMisconductStudent || !selectedMisconductStudent.studentId) {
+                showToast("กรุณาคลิกเลือกรายชื่อนักเรียนจากรายการค้นหา", "warning");
+                return;
+            }
+
             requestLogin("ANY", (pinCode, userName, role) => {
                 if (typeof submitMisconduct === "function") submitMisconduct(pinCode, userName);
             });
@@ -5263,6 +5412,33 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     updateUserSessionUI();
     loadInitialData();
+
+    // ซิงค์สถานะล็อกอิน/ล็อกเอาต์ข้ามแท็บกับหน้าระบบอื่นๆ (เช่น mental.html) แบบเรียลไทม์
+    const syncIndexSessionState = () => {
+        const saved = window.SBWK_SESSION ? window.SBWK_SESSION.getUser() : null;
+        loggedInUser = saved;
+        const loginSec = document.getElementById("login-section");
+        const mainApp = document.getElementById("main-app");
+        if (saved) {
+            if (loginSec) loginSec.classList.add("hidden");
+            if (mainApp) mainApp.classList.remove("hidden");
+        } else {
+            if (loginSec) loginSec.classList.remove("hidden");
+            if (mainApp) mainApp.classList.add("hidden");
+        }
+        if (typeof updateUserSessionUI === "function") updateUserSessionUI();
+    };
+
+    window.addEventListener("storage", (e) => {
+        if (!e.key || e.key === "sbwk_user_session" || e.key === "sbwk_session_logout_sync" || e.key === "sbwk_session_login_sync") {
+            syncIndexSessionState();
+        }
+    });
+    window.addEventListener("focus", syncIndexSessionState);
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) syncIndexSessionState();
+    });
+    window.addEventListener("sbwk_session_change", syncIndexSessionState);
 });
 
 window.updateAtRiskNoticeInTab = function() {
@@ -5283,7 +5459,7 @@ window.updateAtRiskNoticeInTab = function() {
             }
         });
         let hasAtRisk = false;
-        let roomStudents = students.filter(s => s.grade === selectedRoom.grade && s.room === selectedRoom.room);
+        let roomStudents = students.filter(s => s.grade === selectedRoom.grade && s.room === selectedRoom.room && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
         for (let i = 0; i < roomStudents.length; i++) {
             let sid = roomStudents[i].studentId;
             if (sStats[sid] && (sStats[sid].a >= 3 || sStats[sid].l >= 3)) {
@@ -5423,7 +5599,7 @@ window.renderRoomSpecificStats = function() {
         }
     });
     
-    let roomStudents = students.filter(s => s.grade === selectedRoom.grade && s.room === selectedRoom.room);
+    let roomStudents = students.filter(s => s.grade === selectedRoom.grade && s.room === selectedRoom.room && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
     
     const summaryContainer = document.getElementById('room-tab-stats-summary');
     if (summaryContainer) {
@@ -5563,7 +5739,9 @@ function renderRoomSpecificSchedule() {
     table.innerHTML = "";
     const sortedDates = allStatsData.dates.sort();
     
-    let roomStudents = students.filter(s => `${s.grade}/${s.room}` === targetRoom).sort((a,b) => a.no - b.no);
+    let roomStudents = students
+        .filter(s => `${s.grade}/${s.room}` === targetRoom && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0)
+        .sort((a,b) => (Number(a.no) || 0) - (Number(b.no) || 0));
     
     if (roomStudents.length === 0) {
         table.innerHTML = '<tr><td style="padding: 30px; color: var(--text-muted);">ไม่มีรายชื่อนักเรียนในห้องนี้</td></tr>';
@@ -5598,8 +5776,10 @@ function renderRoomSpecificSchedule() {
             <td class="col-student-name">${s.no}. ${s.fullName}</td>
         `;
         
+        const roomChecksSet = (allStatsData && allStatsData.roomChecks) ? allStatsData.roomChecks : new Set();
         sortedDates.forEach(date => {
             const status = logsLookup[`${s.studentId}_${date}`] || "";
+            const isRoomChecked = roomChecksSet.has(`${date}_${targetRoom}`);
             let statusChar = "";
             let classStyle = "";
             
@@ -5610,6 +5790,9 @@ function renderRoomSpecificSchedule() {
                 else if (st === "ขาด") { statusChar = "ข"; classStyle = "status-absent"; }
                 else if (st === "สาย") { statusChar = "ส"; classStyle = "status-late"; }
                 else if (st === "โดด") { statusChar = "ด"; classStyle = "status-cut"; }
+            } else if (isRoomChecked) {
+                statusChar = "ม";
+                classStyle = "status-present";
             } else {
                 statusChar = "-";
                 classStyle = "status-none";
@@ -5621,33 +5804,15 @@ function renderRoomSpecificSchedule() {
     });
     
     table.innerHTML = headerHtml + bodyHtml;
+    syncTopScrollbar('room-daily-table-wrap', 'room-daily-top-scroll-wrap', 'room-daily-top-scroll-inner', 'room-daily-top-scroll-container');
 }
 
 window.jumpToTracking = function(roomKey) {
-    switchView("at-risk");
-    
-    setTimeout(() => {
-        const roomFilterSelect = document.getElementById('at-risk-room-filter');
-        const filterSelect = document.getElementById('at-risk-filter');
-        
-        if (filterSelect) {
-            filterSelect.value = 'all'; // Default secondary filter to 'all' so no student is hidden by status
-        }
-        
-        if (roomFilterSelect) {
-            // Ensure options are populated from all school rooms
-            if (!roomFilterSelect.getAttribute('data-populated') || roomFilterSelect.options.length <= 1) {
-                renderAtRiskStudents();
-            }
-            
-            if (roomKey && Array.from(roomFilterSelect.options).some(o => o.value === roomKey)) {
-                roomFilterSelect.value = roomKey;
-            } else {
-                roomFilterSelect.value = 'ALL';
-            }
-            renderAtRiskStudents();
-        }
-    }, 50);
+    if (roomKey) {
+        window.location.href = `at-risk.html?room=${encodeURIComponent(roomKey)}`;
+    } else {
+        window.location.href = "at-risk.html";
+    }
 };
 
 /* =========================================================
@@ -5789,6 +5954,7 @@ async function executeSaveExemption(studentId, type, reason) {
     const db = getSupabase();
     if (db) {
         try {
+            await db.from('exm').delete().eq('student_id', studentId);
             const { error: dbErr } = await db.from('exm').upsert({
                 student_id: studentId,
                 type: type,
@@ -5797,7 +5963,8 @@ async function executeSaveExemption(studentId, type, reason) {
             if (dbErr) throw dbErr;
             showToast("บันทึกข้อมูลการผ่อนผันเรียบร้อยแล้ว!", "success");
             if (!exemptionsCache) exemptionsCache = {};
-            exemptionsCache[studentId] = { studentId, studentName, fullName: studentName, gradeRoom, type, reason, date: new Date().toISOString().split('T')[0] };
+            const localToday = typeof window.getLocalDateString === 'function' ? window.getLocalDateString() : new Date().toISOString().split('T')[0];
+            exemptionsCache[studentId] = { studentId, studentName, fullName: studentName, gradeRoom, type, reason, date: localToday };
             renderActiveExemptionsInModal();
             renderAtRiskStudents();
         } catch (err) {
@@ -5890,11 +6057,16 @@ window.openExemptionDetailModal = function(studentId) {
         const gradeRoom = studentObj.grade ? `${studentObj.grade}/${studentObj.room}` : (ex.gradeRoom || '-');
         
         const issuedDocs = [];
+        const seenDocs = new Set();
         Object.keys(atRiskTeachersCache || {}).forEach(backendKey => {
-            if (backendKey.startsWith(`${studentId}|`)) {
+            if (backendKey.startsWith(`${studentId}|`) && backendKey.includes('|ครั้งที่')) {
                 const parts = backendKey.split('|');
                 const docType = parts[1] || '';
                 const countStr = parts[2] || '';
+                const uniqueKey = `${docType}_${countStr}`;
+                if (seenDocs.has(uniqueKey)) return;
+                seenDocs.add(uniqueKey);
+
                 const item = atRiskTeachersCache[backendKey];
                 if (item && (item.hr || item.sa || item.parentName || item.reason || item.docDate)) {
                     issuedDocs.push({
@@ -5990,1971 +6162,4 @@ window.closeExemptionDetailModal = function() {
     const modal = document.getElementById("modal-exemption-detail");
     if (modal) modal.classList.remove("active");
 };
-
-/* =========================================================
- * 15. ระบบขออนุญาตออกนอกบริเวณโรงเรียน (ป.ค. 11)
- * ========================================================= */
-
-window.currentPk11Step = 1;
-const totalPk11Steps = 4;
-window.pk11SignatureTarget = '';
-window.pk11Records = [];
-window.currentPk11Student = null;
-window.pk11DraftData = null;
-
-window.openPk11Wizard = function(recordId = null) {
-    document.getElementById('pk11-list-container').style.display = 'none';
-    document.getElementById('pk11-wizard-container').style.display = 'block';
-    
-    if (recordId) {
-        // Edit mode
-        const record = window.pk11Records.find(r => String(r.id) === String(recordId));
-        if (record) {
-            document.getElementById('pk11-record-id').value = record.id;
-            // Reconstruct currentPk11Student
-            window.currentPk11Student = {
-                studentId: record.studentId,
-                fullName: record.studentName,
-                grade: record.gradeRoom ? record.gradeRoom.split('/')[0] : '',
-                room: record.gradeRoom ? record.gradeRoom.split('/')[1] : ''
-            };
-            
-            // Populate Step 1
-            const searchInput = document.getElementById('pk11-student-search');
-            const dropdown = document.getElementById('pk11-student-dropdown');
-            const displayBadge = document.getElementById('pk11-student-display');
-            if (searchInput) {
-                searchInput.value = '';
-                searchInput.classList.add('hidden');
-            }
-            if (dropdown) dropdown.innerHTML = '';
-            
-            document.getElementById('pk11-student-name-display').innerText = record.studentName || '-';
-            if (displayBadge) displayBadge.classList.remove('hidden');
-            
-            
-            let dateVal = record.targetDate || record.createdAt || '';
-            if (dateVal && dateVal.includes('T')) dateVal = dateVal.split('T')[0];
-            const dateInput = document.getElementById('pk11-date');
-            dateInput.value = dateVal;
-            dateInput.disabled = true;
-            
-            document.getElementById('pk11-exit-time').value = record.exitTime || '';
-            document.getElementById('pk11-return-time').value = record.returnTime || '';
-            document.getElementById('pk11-location').value = record.location || '';
-            document.getElementById('pk11-reason').value = record.reason || '';
-            document.getElementById('pk11-student-phone').value = record.studentPhone || '';
-            
-            // Populate Step 2
-            document.getElementById('pk11-parent-name').value = record.parentName || '';
-            document.getElementById('pk11-relation').value = record.relation || '';
-            document.getElementById('pk11-parent-phone').value = record.parentPhone || '';
-            
-            // Populate Step 3 & 4
-            setTimeout(() => {
-                const hrSelect = document.getElementById('pk11-hr-select');
-                const saSelect = document.getElementById('pk11-sa-select');
-                const hrDisplay = document.getElementById('pk11-hr-display');
-                const saDisplay = document.getElementById('pk11-sa-display');
-                const hrNameDisplay = document.getElementById('pk11-hr-name-display');
-                const saNameDisplay = document.getElementById('pk11-sa-name-display');
-                const hrSearch = document.getElementById('pk11-hr-search');
-                const saSearch = document.getElementById('pk11-sa-search');
-                
-                if (hrSelect && record.hrName) {
-                    hrSelect.value = record.hrName;
-                    if(hrNameDisplay) hrNameDisplay.innerText = record.hrName;
-                    if(hrDisplay) hrDisplay.classList.remove('hidden');
-                    if(hrSearch) { hrSearch.value = ''; hrSearch.classList.add('hidden'); }
-                }
-                if (saSelect && record.saName) {
-                    saSelect.value = record.saName;
-                    if(saNameDisplay) saNameDisplay.innerText = record.saName;
-                    if(saDisplay) saDisplay.classList.remove('hidden');
-                    if(saSearch) { saSearch.value = ''; saSearch.classList.add('hidden'); }
-                }
-            }, 100);
-            
-            // Populate Signatures
-            const setSig = (targetId, b64) => {
-                const img = document.getElementById(`${targetId}-signature-preview`);
-                const container = document.getElementById(`${targetId}-signature-preview-container`);
-                if (b64 && b64.length > 100) {
-                    if (img) img.src = b64;
-                    if (container) container.style.display = 'block';
-                } else {
-                    if (img) img.src = '';
-                    if (container) container.style.display = 'none';
-                }
-            };
-            
-            setSig('pk11-student', record.studentSignature);
-            setSig('pk11-parent', record.parentSignature);
-            setSig('pk11-hr', record.hrSignature);
-            setSig('pk11-sa', record.saSignature);
-            
-            // Set status
-            const statusVal = record.status || 'อนุญาต';
-            const radio = document.querySelector(`input[name="pk11-sa-status"][value="${statusVal}"]`);
-            if (radio) radio.checked = true;
-            
-            const hrStatusVal = record.hrStatus || 'เห็นควรอนุญาต';
-            const hrRadio = document.querySelector(`input[name="pk11-hr-status"][value="${hrStatusVal}"]`);
-            if (hrRadio) hrRadio.checked = true;
-        }
-    } else {
-        // Create mode
-        document.getElementById('pk11-record-id').value = '';
-        clearPk11Form();
-        window.pk11DraftData = null;
-        
-        // Auto set current date and time
-        const today = new Date();
-        const yyyy = today.getFullYear();
-        const mm = String(today.getMonth() + 1).padStart(2, '0');
-        const dd = String(today.getDate()).padStart(2, '0');
-        const dateInput = document.getElementById('pk11-date');
-        dateInput.value = `${yyyy}-${mm}-${dd}`;
-        dateInput.disabled = false;
-        
-        const hh = String(today.getHours()).padStart(2, '0');
-        const min = String(today.getMinutes()).padStart(2, '0');
-        document.getElementById('pk11-exit-time').value = `${hh}:${min}`;
-        
-        const hrRadio = document.querySelector('input[name="pk11-hr-status"][value="เห็นควรอนุญาต"]');
-        if (hrRadio) hrRadio.checked = true;
-    }
-    
-    goToPk11Step(1);
-};
-
-window.closePk11Wizard = function() {
-    document.getElementById('pk11-wizard-container').style.display = 'none';
-    document.getElementById('pk11-list-container').style.display = 'block';
-};
-
-window.goToPk11Step = function(step) {
-    if (step === 'next') step = window.currentPk11Step + 1;
-    if (step === 'prev') step = window.currentPk11Step - 1;
-    
-    if (step < 1 || step > totalPk11Steps) return;
-    
-    // Hide all steps and evaluate completion
-    const isStepCompleted = (stepIdx) => {
-        if (stepIdx === 1) {
-            const reason = document.getElementById('pk11-reason');
-            return window.currentPk11Student != null && reason && reason.value.trim() !== '';
-        } else if (stepIdx === 2) {
-            const sig = document.getElementById('pk11-parent-signature-preview');
-            return sig && sig.src && sig.src.length > 100;
-        } else if (stepIdx === 3) {
-            const sig = document.getElementById('pk11-hr-signature-preview');
-            return sig && sig.src && sig.src.length > 100;
-        } else if (stepIdx === 4) {
-            const sig = document.getElementById('pk11-sa-signature-preview');
-            return sig && sig.src && sig.src.length > 100;
-        }
-        return false;
-    };
-
-    for (let i = 1; i <= totalPk11Steps; i++) {
-        const stepEl = document.getElementById(`pk11-step-${i}`);
-        if (stepEl) stepEl.style.display = 'none';
-        
-        const navItem = document.getElementById(`pk11-nav-step-${i}`);
-        if (navItem) {
-            navItem.classList.remove('active', 'completed');
-            if (i === step) {
-                navItem.classList.add('active');
-            } else if (isStepCompleted(i)) {
-                navItem.classList.add('completed');
-            }
-        }
-    }
-    
-    // Show current step
-    const currentEl = document.getElementById(`pk11-step-${step}`);
-    if(currentEl) currentEl.style.display = 'block';
-    window.currentPk11Step = step;
-    
-    // Update buttons
-    const prevBtn = document.getElementById('btn-pk11-prev');
-    const saveBtn = document.getElementById('btn-pk11-save');
-    const previewBtn = document.getElementById('btn-pk11-preview');
-    
-    if(prevBtn) prevBtn.style.display = step === 1 ? 'none' : 'block';
-    
-    if (saveBtn) {
-        saveBtn.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> บันทึก';
-    }
-};
-
-window.clearPk11Form = function() {
-    const inputs = ['pk11-student-search', 'pk11-date', 'pk11-location', 'pk11-exit-time', 'pk11-return-time', 'pk11-reason', 'pk11-student-phone', 'pk11-parent-name', 'pk11-relation', 'pk11-parent-phone', 'pk11-hr-select', 'pk11-sa-select'];
-    inputs.forEach(id => {
-        const el = document.getElementById(id);
-        if(el) el.value = '';
-    });
-    
-    const displayEl = document.getElementById('pk11-student-display');
-    if(displayEl) displayEl.classList.add('hidden');
-    const nameDisplayEl = document.getElementById('pk11-student-name-display');
-    if(nameDisplayEl) nameDisplayEl.innerText = '-';
-    
-    // Clear teacher selection
-    ['hr', 'sa'].forEach(role => clearTeacherSelection(role));
-    window.currentPk11Student = null;
-    
-    ['pk11-student', 'pk11-parent', 'pk11-hr', 'pk11-sa'].forEach(id => clearTeacherSignature(id));
-    
-    // Reset status
-    const statusRadio = document.querySelector('input[name="pk11-sa-status"][value="อนุญาต"]');
-    if (statusRadio) statusRadio.checked = true;
-    const hrStatusRadio = document.querySelector('input[name="pk11-hr-status"][value="เห็นควรอนุญาต"]');
-    if (hrStatusRadio) hrStatusRadio.checked = true;
-};
-
-window.clearTeacherSelection = function(role) {
-    const select = document.getElementById(`pk11-${role}-select`);
-    const search = document.getElementById(`pk11-${role}-search`);
-    const display = document.getElementById(`pk11-${role}-display`);
-    const nameDisplay = document.getElementById(`pk11-${role}-name-display`);
-    
-    if (select) select.value = '';
-    if (search) { search.value = ''; search.classList.remove('hidden'); }
-    if (display) display.classList.add('hidden');
-    if (nameDisplay) nameDisplay.innerText = '-';
-};
-
-window.savePk11Record = async function() {
-    if (!window.currentPk11Student) {
-        showToast("กรุณาเลือกนักเรียน", "error");
-        goToPk11Step(1);
-        return;
-    }
-    
-    const getSig = (id) => {
-        const el = document.getElementById(id);
-        if (!el) return "";
-        const src = el.src;
-        return (src && (src.startsWith('data:image') || src.startsWith('http'))) ? src : "";
-    };
-    
-    const recId = document.getElementById('pk11-record-id').value || ("P" + Math.random().toString(36).substring(2, 6).toUpperCase());
-    const targetDateVal = document.getElementById('pk11-date').value || new Date().toISOString().split('T')[0];
-    
-    const hrVal = document.getElementById('pk11-hr-select').value;
-    const saVal = document.getElementById('pk11-sa-select').value;
-    const hrTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.name === hrVal || u.code === hrVal) : null;
-    const saTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.name === saVal || u.code === saVal) : null;
-    const hrCode = hrTeacher ? (hrTeacher.code || hrTeacher.name) : (hrVal || "");
-    const saCode = saTeacher ? (saTeacher.code || saTeacher.name) : (saVal || "");
-    const isHrApproved = document.querySelector('input[name="pk11-hr-status"]:checked')?.value === "เห็นควรอนุญาต";
-    const isSaApproved = document.querySelector('input[name="pk11-sa-status"]:checked')?.value === "อนุญาต";
-
-    // Upload signatures to Supabase Storage
-    const rawStudentSig = getSig('pk11-student-signature-preview');
-    const rawParentSig = getSig('pk11-parent-signature-preview');
-    const rawHrSig = getSig('pk11-hr-signature-preview');
-    const rawSaSig = getSig('pk11-sa-signature-preview');
-
-    const studentSigUrl = await uploadSignatureToSupabase(rawStudentSig, 'pk11', `${recId}_student`);
-    const parentSigUrl = await uploadSignatureToSupabase(rawParentSig, 'pk11', `${recId}_parent`);
-    const hrSigUrl = await uploadSignatureToSupabase(rawHrSig, 'pk11', `${recId}_hr`);
-    const saSigUrl = await uploadSignatureToSupabase(rawSaSig, 'pk11', `${recId}_sa`);
-
-    const recordData = {
-        id: recId,
-        target_date: targetDateVal,
-        student_id: window.currentPk11Student.studentId,
-        exit_time: document.getElementById('pk11-exit-time').value,
-        return_time: document.getElementById('pk11-return-time').value,
-        location: document.getElementById('pk11-location').value,
-        reason: document.getElementById('pk11-reason').value,
-        student_phone: document.getElementById('pk11-student-phone').value,
-        parent_name: document.getElementById('pk11-parent-name').value,
-        relation: document.getElementById('pk11-relation').value,
-        parent_phone: document.getElementById('pk11-parent-phone').value,
-        hr_name: hrCode,
-        sa_name: saCode,
-        hr_status: isHrApproved,
-        status: isSaApproved,
-        
-        student_signature: studentSigUrl,
-        parent_signature: parentSigUrl,
-        hr_signature: hrSigUrl,
-        sa_signature: saSigUrl
-    };
-    
-    setLoader(true);
-    const db = getSupabase();
-    if (db) {
-        try {
-            const { error } = await db.from('pk11').upsert(recordData);
-            if (error) throw error;
-            showToast("บันทึกข้อมูล ป.ค.11 สำเร็จ ⚡", "success");
-            document.getElementById('pk11-record-id').value = recId;
-            
-            if (window.currentPk11Step < totalPk11Steps) {
-                goToPk11Step('next');
-            } else {
-                closePk11Wizard();
-            }
-            loadPk11Records();
-            setLoader(false);
-            return;
-        } catch (err) {
-            console.error("Supabase savePK11 error:", err);
-            showToast("เกิดข้อผิดพลาดในการบันทึก ป.ค.11", "error");
-        } finally {
-            setLoader(false);
-        }
-    }
-};
-
-window.loadPk11Records = async function() {
-    const db = getSupabase();
-    if (!db) return;
-    try {
-        const { data, error } = await db.from('pk11').select('*').order('target_date', { ascending: false });
-        if (error) throw error;
-        window.pk11Records = (data || []).map(r => {
-            const st = (typeof students !== 'undefined' && students) ? students.find(s => s.studentId === r.student_id) : null;
-            const hrTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === r.hr_name || u.name === r.hr_name) : null;
-            const saTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === r.sa_name || u.name === r.sa_name) : null;
-            
-            const hasSaSign = !!(r.sa_signature && r.sa_signature.length > 5);
-            const hasHrSign = !!(r.hr_signature && r.hr_signature.length > 5);
-            
-            const hrApproved = (r.hr_status === true || r.hr_status === 'true' || r.hr_status === 'เห็นควรอนุญาต' || r.hr_status === 'TRUE');
-            const hrDisapproved = (r.hr_status === false || r.hr_status === 'false' || r.hr_status === 'ไม่เห็นควรอนุญาต');
-            
-            const saApproved = (r.status === true || r.status === 'true' || r.status === 'อนุญาต' || r.status === 'TRUE');
-            const saDisapproved = (r.status === false || r.status === 'false' || r.status === 'ไม่อนุญาต');
-
-            let finalStatus = "รออนุมัติ";
-            if (saDisapproved && (hasSaSign || r.sa_name)) {
-                finalStatus = "ไม่อนุญาต";
-            } else if (hrDisapproved && (hasHrSign || r.hr_name)) {
-                finalStatus = "ไม่อนุญาต";
-            } else if (hasSaSign && saApproved) {
-                finalStatus = "อนุญาต";
-            } else {
-                finalStatus = "รออนุมัติ";
-            }
-
-            return {
-                id: r.id,
-                targetDate: r.target_date,
-                studentId: r.student_id,
-                studentName: st ? st.fullName : '-',
-                gradeRoom: st ? `${st.grade}/${st.room}` : '-',
-                exitTime: r.exit_time,
-                returnTime: r.return_time,
-                location: r.location,
-                reason: r.reason,
-                studentPhone: r.student_phone,
-                parentName: r.parent_name,
-                relation: r.relation,
-                parentPhone: r.parent_phone,
-                hrName: hrTeacher ? hrTeacher.name : (r.hr_name || '-'),
-                saName: saTeacher ? saTeacher.name : (r.sa_name || '-'),
-                hrStatus: hasHrSign ? (hrApproved ? "เห็นควรอนุญาต" : "ไม่เห็นควรอนุญาต") : (r.hr_status || "รอความเห็น"),
-                status: finalStatus,
-                studentSignature: r.student_signature,
-                parentSignature: r.parent_signature,
-                hrSignature: r.hr_signature,
-                saSignature: r.sa_signature
-            };
-        });
-        renderPk11List();
-    } catch (err) {
-        console.error("Supabase loadPk11Records error:", err);
-    }
-};
-
-window.renderPk11List = function() {
-    const tbody = document.getElementById('pk11-table-tbody');
-    if (!tbody) return;
-    tbody.innerHTML = '';
-    
-    if (!window.pk11Records || window.pk11Records.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="7" class="txt-center" style="color: var(--text-muted); padding: 30px;">ไม่มีรายการขออนุญาตออกนอกบริเวณโรงเรียน</td></tr>';
-        return;
-    }
-    
-    window.pk11Records.forEach((record) => {
-        const tr = document.createElement('tr');
-        
-        const dateParts = (record.targetDate || '').split('-');
-        const displayDate = dateParts.length === 3 ? `${dateParts[2]}/${dateParts[1]}/${parseInt(dateParts[0]) + 543}` : (record.targetDate || '-');
-        
-        let statusBadge = '';
-        if (record.status === 'อนุญาต') {
-            statusBadge = `<span class="badge" style="background: #ecfdf5; color: #047857; font-weight: 600; padding: 4px 10px; border-radius: 12px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px;"><i class="fa-solid fa-circle-check"></i> อนุญาต</span>`;
-        } else if (record.status === 'ไม่อนุญาต') {
-            statusBadge = `<span class="badge" style="background: #fef2f2; color: #b91c1c; font-weight: 600; padding: 4px 10px; border-radius: 12px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px;"><i class="fa-solid fa-circle-xmark"></i> ไม่อนุญาต</span>`;
-        } else {
-            statusBadge = `<span class="badge" style="background: #fffbeb; color: #b45309; font-weight: 600; padding: 4px 10px; border-radius: 12px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid #fde68a;"><i class="fa-solid fa-clock"></i> รออนุมัติ</span>`;
-        }
-            
-        const timeDisplay = (record.exitTime || record.returnTime) 
-            ? `${record.exitTime || '-'} - ${record.returnTime || '-'}`
-            : '-';
-            
-        tr.innerHTML = `
-            <td class="txt-center" style="white-space: nowrap;">
-                <button class="btn btn-sm btn-outline" onclick="previewPk11DocumentDirectly('${record.id}')" title="พิมพ์/ดูเอกสาร ป.ค.11" style="padding: 4px 8px; font-size: 12px; margin-right: 4px; border-radius: 6px; color: #2563eb; border-color: #bfdbfe; background: #eff6ff; cursor: pointer;">
-                    <i class="fa-solid fa-print"></i> เอกสาร
-                </button>
-                <button class="btn btn-sm btn-outline" onclick="openPk11Wizard('${record.id}')" title="แก้ไข" style="padding: 4px 8px; font-size: 12px; border-radius: 6px; color: #475569; border-color: #cbd5e1; cursor: pointer;">
-                    <i class="fa-solid fa-pen-to-square"></i>
-                </button>
-            </td>
-            <td class="txt-center">${statusBadge}</td>
-            <td style="white-space: nowrap;">
-                <strong>${record.studentName || '-'}</strong>
-                <div style="font-size: 11.5px; color: var(--text-muted);">${record.gradeRoom || '-'}</div>
-            </td>
-            <td class="txt-center" style="white-space: nowrap;">${displayDate}</td>
-            <td class="txt-center" style="white-space: nowrap; font-size: 12px;">${timeDisplay}</td>
-            <td style="max-width: 150px;">
-                <div style="font-size: 13px; font-weight: 500; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${record.reason || '-'}">${record.reason || '-'}</div>
-                <div style="font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${record.location || '-'}"><i class="fa-solid fa-location-dot"></i> ${record.location || '-'}</div>
-            </td>
-            <td class="txt-center">
-                <button class="delete-btn" onclick="deletePk11Record('${record.id}')" title="ลบรายการ" style="color: #ef4444; background: none; border: none; cursor: pointer; padding: 4px 8px; font-size: 14px;">
-                    <i class="fa-solid fa-trash-can"></i>
-                </button>
-            </td>
-        `;
-        tbody.appendChild(tr);
-    });
-};
-
-window.deletePk11Record = async function(id) {
-    if (!confirm("คุณแน่ใจหรือไม่ว่าต้องการลบรายการขออนุญาตออกนอกบริเวณโรงเรียนนี้? (การดำเนินการนี้ไม่สามารถยกเลิกได้)")) {
-        return;
-    }
-    
-    setLoader(true);
-    const db = getSupabase();
-    if (db) {
-        try {
-            const { error } = await db.from('pk11').delete().eq('id', id);
-            if (error) throw error;
-            showToast("ลบรายการสำเร็จ ⚡", "success");
-            await loadPk11Records();
-        } catch (err) {
-            console.error("Supabase delete PK11 error:", err);
-            showToast("เกิดข้อผิดพลาดในการลบรายการ", "error");
-        } finally {
-            setLoader(false);
-        }
-    }
-};
-
-window.previewPk11DocumentDirectly = function(recordId) {
-    const item = window.pk11Records.find(r => r.id === recordId);
-    if (!item) return;
-    
-    currentSigningStudent = null;
-    window.currentPk11Student = {
-        studentId: item.studentId,
-        fullName: item.studentName,
-        grade: item.gradeRoom ? item.gradeRoom.split('/')[0] : '',
-        room: item.gradeRoom ? item.gradeRoom.split('/')[1] : ''
-    };
-    
-    if (typeof getPK11Template === 'function' && typeof generateDocumentHtml === 'function') {
-        const itemDate = item.targetDate || item.date || item.createdAt || '';
-        const payload = {
-            date: itemDate,
-            targetDate: itemDate,
-            createdAt: item.createdAt || itemDate,
-            studentName: item.studentName || '-',
-            grade: item.gradeRoom ? item.gradeRoom.split('/')[0] : '-',
-            room: item.gradeRoom ? item.gradeRoom.split('/')[1] : '-',
-            reason: item.reason || '-',
-            location: item.location || '-',
-            exitTime: item.exitTime || '-',
-            returnTime: item.returnTime || '-',
-            parentName: item.parentName || '-',
-            relation: item.relation || '-',
-            hrName: item.hrName || '-',
-            saName: item.saName || '-',
-            homeroomTeacher: item.hrName || '-',
-            headOfStudentAffairs: item.saName || '-',
-            studentPhone: item.studentPhone || '-',
-            parentPhone: item.parentPhone || '-',
-            studentSignature: item.studentSignature || '',
-            parentSignature: item.parentSignature || '',
-            hrSignature: item.hrSignature || '',
-            saSignature: item.saSignature || '',
-            hrStatus: item.hrStatus || 'เห็นควรอนุญาต',
-            status: item.status || 'อนุญาต',
-            docType: 'ป.ค.11'
-        };
-        
-        const html = generateDocumentHtml(payload);
-        const modal = document.getElementById('modal-document-preview');
-        const container = document.getElementById('document-print-area');
-        const btnOpenSig = document.getElementById("btn-open-signature");
-        const btnSaveSig = document.getElementById("btn-save-signature");
-        if (btnOpenSig) btnOpenSig.style.display = 'none';
-        if (btnSaveSig) btnSaveSig.style.display = 'none';
-        if (modal && container) {
-            container.innerHTML = html;
-            if (typeof tintAllSignatures === 'function') {
-                tintAllSignatures().then(() => {
-                    modal.classList.add('active');
-                });
-            } else {
-                modal.classList.add('active');
-            }
-        }
-    } else {
-        showToast("ระบบเอกสารยังไม่พร้อม", "warning");
-    }
-};
-
-// Implement Student Search
-document.addEventListener('DOMContentLoaded', () => {
-    // Populate PK11 Time Selects
-    const exitSelect = document.getElementById('pk11-exit-time');
-    const returnSelect = document.getElementById('pk11-return-time');
-    if (exitSelect && returnSelect) {
-        let options = '<option value="">-- เลือกเวลา --</option>';
-        for (let h = 8; h <= 15; h++) {
-            for (let m = 0; m <= 50; m += 10) {
-                if (h === 8 && m < 30) continue;
-                if (h === 15 && m > 30) continue;
-                let hh = h.toString().padStart(2, '0');
-                let mm = m.toString().padStart(2, '0');
-                options += `<option value="${hh}:${mm}">${hh}:${mm} น.</option>`;
-            }
-        }
-        exitSelect.innerHTML = options;
-        returnSelect.innerHTML = options;
-    }
-
-    const searchInput = document.getElementById('pk11-student-search');
-    const dropdown = document.getElementById('pk11-student-dropdown');
-    
-    if (searchInput) {
-        searchInput.addEventListener('input', (e) => {
-            const val = e.target.value.trim().toLowerCase();
-            dropdown.innerHTML = '';
-            
-            if (val.length < 2) {
-                dropdown.style.display = 'none';
-                return;
-            }
-            
-            if (typeof students === 'undefined' || !students) return;
-            
-            const matches = students.filter(s => {
-                return (s.fullName && s.fullName.toLowerCase().includes(val)) || 
-                       (s.studentId && String(s.studentId).includes(val)) ||
-                       (s.no && String(s.no) === val);
-            }).slice(0, 8);
-            
-            if (matches.length > 0) {
-                matches.forEach(student => {
-                    const div = document.createElement('div');
-                    div.className = 'search-result-item';
-                    div.innerHTML = `<div style="font-weight:600;">${student.fullName}</div><div style="font-size:11px; color:#64748b;">ม.${student.grade}/${student.room} เลขที่ ${student.no} | รหัส ${student.studentId}</div>`;
-                    div.onclick = () => {
-                        const displayEl = document.getElementById('pk11-student-display');
-                        if(displayEl) displayEl.classList.remove('hidden');
-                        
-                        const nameDisplayEl = document.getElementById('pk11-student-name-display');
-                        if(nameDisplayEl) nameDisplayEl.innerText = `${student.fullName} (ม.${student.grade}/${student.room})`;
-                        
-                        window.currentPk11Student = student;
-                        searchInput.value = '';
-                        dropdown.style.display = 'none';
-                    };
-                    dropdown.appendChild(div);
-                });
-                dropdown.style.display = 'block';
-            } else {
-                dropdown.style.display = 'none';
-            }
-        });
-        
-        document.addEventListener('click', (e) => {
-            if (e.target !== searchInput && e.target !== dropdown) {
-                dropdown.style.display = 'none';
-            }
-        });
-    }
-    
-    // Setup Teacher Search (HR and SA)
-    ['hr', 'sa'].forEach(role => {
-        const tSearch = document.getElementById(`pk11-${role}-search`);
-        const tDropdown = document.getElementById(`pk11-${role}-dropdown`);
-        if (tSearch && tDropdown) {
-            tSearch.addEventListener('input', (e) => {
-                const val = e.target.value.trim().toLowerCase();
-                tDropdown.innerHTML = '';
-                
-                if (val.length < 2) {
-                    tDropdown.style.display = 'none';
-                    return;
-                }
-                
-                if (typeof users === 'undefined' || !users) return;
-                
-                const matches = users.filter(u => u.name && u.name.toLowerCase().includes(val)).slice(0, 8);
-                
-                if (matches.length > 0) {
-                    matches.forEach(user => {
-                        const div = document.createElement('div');
-                        div.className = 'search-result-item';
-                        div.innerHTML = `<div style="font-weight:600; padding: 4px 0;">${user.name}</div>`;
-                        div.onclick = () => {
-                            const displayEl = document.getElementById(`pk11-${role}-display`);
-                            if(displayEl) displayEl.classList.remove('hidden');
-                            
-                            const nameDisplayEl = document.getElementById(`pk11-${role}-name-display`);
-                            if(nameDisplayEl) nameDisplayEl.innerText = user.name;
-                            
-                            const selectEl = document.getElementById(`pk11-${role}-select`);
-                            if(selectEl) selectEl.value = user.name;
-                            
-                            tSearch.value = '';
-                            tSearch.classList.add('hidden');
-                            tDropdown.style.display = 'none';
-                        };
-                        tDropdown.appendChild(div);
-                    });
-                    tDropdown.style.display = 'block';
-                } else {
-                    tDropdown.style.display = 'none';
-                }
-            });
-            
-            document.addEventListener('click', (e) => {
-                if (e.target !== tSearch && e.target !== tDropdown) {
-                    tDropdown.style.display = 'none';
-                }
-            });
-        }
-    });
-});
-
-// Hook switchView to load PK11 data when selected
-const originalSwitchViewForPk11 = window.switchView;
-window.switchView = function(viewId) {
-    if (originalSwitchViewForPk11) originalSwitchViewForPk11(viewId);
-    
-    if (viewId === 'pk11') {
-        const viewEl = document.getElementById('view-pk11');
-        if (viewEl) viewEl.classList.add('active');
-        
-        const pageTitleEl = document.getElementById("header-page-title");
-        if (pageTitleEl) pageTitleEl.innerText = "ขออนุญาตออกนอกบริเวณ (ป.ค. 11)";
-        
-        const dockShortcut = document.getElementById("shortcut-student-affairs");
-        if (dockShortcut) dockShortcut.classList.add("active");
-        
-        closePk11Wizard();
-        loadPk11Records();
-    }
-};
-
-window.previewPk11Document = function() {
-    currentSigningStudent = null;
-    // Check if documents.js loaded and has getPK11Template
-    if (typeof getPK11Template === 'function' && typeof generateDocumentHtml === 'function') {
-        const getSigPreview = (id) => {
-            const el = document.getElementById(id);
-            if (!el) return "";
-            const src = el.src;
-            return (src && src.startsWith('data:image')) ? src : "";
-        };
-        
-        const formDate = document.getElementById('pk11-date') ? document.getElementById('pk11-date').value : '';
-        const payload = {
-            date: formDate,
-            targetDate: formDate,
-            createdAt: formDate,
-            studentName: window.currentPk11Student ? window.currentPk11Student.fullName : '-',
-            grade: window.currentPk11Student ? window.currentPk11Student.grade : '-',
-            room: window.currentPk11Student ? window.currentPk11Student.room : '-',
-            reason: document.getElementById('pk11-reason').value || '-',
-            location: document.getElementById('pk11-location').value || '-',
-            exitTime: document.getElementById('pk11-exit-time').value || '-',
-            returnTime: document.getElementById('pk11-return-time').value || '-',
-            parentName: document.getElementById('pk11-parent-name').value || '-',
-            relation: document.getElementById('pk11-relation').value || '-',
-            hrName: document.getElementById('pk11-hr-select').value || '-',
-            saName: document.getElementById('pk11-sa-select').value || '-',
-            homeroomTeacher: document.getElementById('pk11-hr-select').value || '-',
-            headOfStudentAffairs: document.getElementById('pk11-sa-select').value || '-',
-            studentPhone: document.getElementById('pk11-student-phone').value || '-',
-            parentPhone: document.getElementById('pk11-parent-phone').value || '-',
-            docType: 'ป.ค.11',
-            hrStatus: document.querySelector('input[name="pk11-hr-status"]:checked')?.value || "เห็นควรอนุญาต",
-            status: document.querySelector('input[name="pk11-sa-status"]:checked')?.value || "อนุญาต",
-            
-            // Send base64 image strings or placeholders
-            studentSignature: getSigPreview('pk11-student-signature-preview'),
-            parentSignature: getSigPreview('pk11-parent-signature-preview'),
-            hrSignature: getSigPreview('pk11-hr-signature-preview'),
-            saSignature: getSigPreview('pk11-sa-signature-preview')
-        };
-        
-        const html = generateDocumentHtml(payload);
-        
-        const modal = document.getElementById('modal-document-preview');
-        const container = document.getElementById('document-print-area');
-        const btnOpenSig = document.getElementById("btn-open-signature");
-        const btnSaveSig = document.getElementById("btn-save-signature");
-        if (btnOpenSig) btnOpenSig.style.display = 'none';
-        if (btnSaveSig) btnSaveSig.style.display = 'none';
-        if (modal && container) {
-            container.innerHTML = html;
-            if (typeof tintAllSignatures === 'function') {
-                tintAllSignatures().then(() => {
-                    modal.classList.add('active');
-                });
-            } else {
-                modal.classList.add('active');
-            }
-        }
-    } else {
-        showToast("ระบบยังไม่พร้อมสำหรับการสร้างเอกสาร", "warning");
-    }
-};
-
-window.tintAllSignatures = async function() {
-    const container = document.getElementById('document-print-area');
-    if (!container) return;
-    
-    const images = container.querySelectorAll('img');
-    const promises = Array.from(images).map(img => {
-        const alt = img.getAttribute('alt') || '';
-        if (alt.includes('โลโก้') || img.src === (typeof SCHOOL_LOGO_BASE64 !== 'undefined' ? SCHOOL_LOGO_BASE64 : '')) {
-            return Promise.resolve();
-        }
-        if (img.src && img.src.startsWith('data:image')) {
-            return new Promise((resolve) => {
-                const tempImg = new Image();
-                tempImg.crossOrigin = "Anonymous";
-                tempImg.onload = function() {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = tempImg.width;
-                    canvas.height = tempImg.height;
-                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-                    
-                    ctx.drawImage(tempImg, 0, 0);
-                    
-                    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                    const data = imageData.data;
-                    
-                    for (let i = 0; i < data.length; i += 4) {
-                        if (data[i + 3] > 0) {
-                            const r = data[i], g = data[i+1], b = data[i+2];
-                            const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
-                            // Change dark pixels to standard blue #0000FF
-                            if (luminance < 150) {
-                                data[i] = 0;
-                                data[i + 1] = 0;
-                                data[i + 2] = 255;
-                            }
-                        }
-                    }
-                    
-                    ctx.putImageData(imageData, 0, 0);
-                    img.src = canvas.toDataURL('image/png');
-                    resolve();
-                };
-                tempImg.onerror = resolve;
-                tempImg.src = img.src;
-            });
-        }
-        return Promise.resolve();
-    });
-    
-    await Promise.all(promises);
-};
-
-/* =========================================================
- * 14. ระบบบันทึกและประเมินความสะอาด 5ส. (Clean 5S Evaluation)
- * ========================================================= */
-
-const DEFAULT_CLEAN5S_ROOMS = [
-    "ม.1/1", "ม.1/2", "ม.1/3",
-    "ม.2/1", "ม.2/2", "ม.2/3",
-    "ม.3/1", "ม.3/2", "ม.3/3",
-    "ม.4/1", "ม.4/2",
-    "ม.5/1", "ม.5/2",
-    "ม.6/1", "ม.6/2"
-];
-
-let clean5sCurrentSubTab = "classroom";
-let clean5sSelectedDate = "";
-let clean5sExistingData = null;
-let clean5sCachedRawRecords = [];
-let clean5sAllExpandedState = false;
-let clean5sRoomsArray = DEFAULT_CLEAN5S_ROOMS;
-let clean5sLatestBlobUrl = "";
-let clean5sLatestFileName = "";
-
-let clean5sScale = 1;
-let clean5sBaseScale = 1;
-let clean5sStartDistance = 0;
-let clean5sIsDragging = false;
-let clean5sStartTouchX = 0, clean5sStartTouchY = 0;
-let clean5sCurrentX = 0, clean5sCurrentY = 0;
-
-function escapeClean5sHtml(text) {
-    if (!text && text !== 0) return "";
-    return text.toString()
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#039;");
-}
-
-function formatClean5sThaiDate(dateStr) {
-    if (!dateStr) return "";
-    const THAI_MONTHS = [
-        "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน",
-        "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"
-    ];
-    const THAI_DAYS = ["วันอาทิตย์", "วันจันทร์", "วันอังคาร", "วันพุธ", "วันพฤหัสบดี", "วันศุกร์", "วันเสาร์"];
-    try {
-        const parts = dateStr.split('-');
-        if (parts.length !== 3) return dateStr;
-        const dateObj = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-        const dayName = THAI_DAYS[dateObj.getDay()];
-        const day = dateObj.getDate();
-        const month = THAI_MONTHS[dateObj.getMonth()];
-        const yearBE = dateObj.getFullYear() + 543;
-        return `${dayName}ที่ ${day} ${month} ${yearBE}`;
-    } catch (e) {
-        return dateStr;
-    }
-}
-
-let clean5sFlatpickrInstance = null;
-let clean5sEvaluatedDatesSet = new Set();
-
-function updateClean5sDateDisplay(dateStr) {
-    const displayEl = document.getElementById("clean5s-date-display");
-    if (displayEl) {
-        displayEl.innerText = formatClean5sThaiDate(dateStr);
-    }
-}
-
-window.openClean5sDatePicker = function() {
-    if (clean5sFlatpickrInstance) {
-        clean5sFlatpickrInstance.open();
-    } else {
-        const input = document.getElementById("clean5s-date-picker-input");
-        if (input) input.click();
-    }
-};
-
-function initClean5sDatePicker() {
-    const input = document.getElementById("clean5s-date-picker-input");
-    if (!input || !window.flatpickr) return;
-
-    if (clean5sFlatpickrInstance) {
-        clean5sFlatpickrInstance.setDate(clean5sSelectedDate, false);
-        clean5sFlatpickrInstance.redraw();
-        return;
-    }
-
-    clean5sFlatpickrInstance = flatpickr(input, {
-        locale: "th",
-        dateFormat: "Y-m-d",
-        defaultDate: clean5sSelectedDate,
-        position: "auto center",
-        disableMobile: true,
-        onDayCreate: function(dObj, dStr, fp, dayElem) {
-            const dateObj = dayElem.dateObj;
-            const y = dateObj.getFullYear();
-            const m = String(dateObj.getMonth() + 1).padStart(2, '0');
-            const d = String(dateObj.getDate()).padStart(2, '0');
-            const isoDate = `${y}-${m}-${d}`;
-            
-            if (clean5sEvaluatedDatesSet.has(isoDate)) {
-                dayElem.classList.add("clean5s-evaluated-day");
-                dayElem.title = "มีบันทึกผลการประเมิน 5ส. แล้ว";
-            }
-        },
-        onChange: function(selectedDates, dateStr, instance) {
-            if (!dateStr) return;
-            clean5sSelectedDate = dateStr;
-            updateClean5sDateDisplay(dateStr);
-            fetchClean5sDateDataAndRender(dateStr);
-        }
-    });
-}
-
-window.initClean5sView = async function() {
-    const today = new Date();
-    const yyyy = today.getFullYear();
-    const mm = String(today.getMonth() + 1).padStart(2, '0');
-    const dd = String(today.getDate()).padStart(2, '0');
-    clean5sSelectedDate = `${yyyy}-${mm}-${dd}`;
-
-    if (typeof students !== 'undefined' && students && students.length > 0) {
-        const uniqueRooms = [...new Set(students.map(s => `${s.grade}/${s.room}`))].filter(Boolean);
-        if (uniqueRooms.length > 0) {
-            clean5sRoomsArray = uniqueRooms;
-        }
-    }
-
-    updateClean5sDateDisplay(clean5sSelectedDate);
-    initClean5sDatePicker();
-    await loadClean5sAvailableDates();
-    setupClean5sMobileZoomAndPan();
-};
-
-window.loadClean5sAvailableDates = async function() {
-    const db = getSupabase();
-    if (!db) return;
-
-    try {
-        const { data: dateRows, error } = await db.from('evaluations')
-            .select('eval_date')
-            .order('eval_date', { ascending: false });
-
-        clean5sEvaluatedDatesSet.clear();
-        if (dateRows && dateRows.length > 0) {
-            dateRows.forEach(row => {
-                if (row.eval_date) {
-                    const cleanD = String(row.eval_date).split('T')[0].trim();
-                    if (cleanD) clean5sEvaluatedDatesSet.add(cleanD);
-                }
-            });
-        }
-
-        updateClean5sDateDisplay(clean5sSelectedDate);
-        if (clean5sFlatpickrInstance) {
-            clean5sFlatpickrInstance.setDate(clean5sSelectedDate, false);
-            clean5sFlatpickrInstance.redraw();
-        }
-
-        await fetchClean5sDateDataAndRender(clean5sSelectedDate);
-    } catch (err) {
-        console.error("loadClean5sAvailableDates Error:", err);
-    }
-};
-
-window.fetchClean5sDateDataAndRender = async function(targetDate) {
-    const db = getSupabase();
-    if (!db) return;
-
-    try {
-        const [dayRes, allEvals] = await Promise.all([
-            db.from('evaluations').select('*').eq('eval_date', targetDate),
-            fetchAllSupabaseRows(db, 'evaluations', '*', 'eval_date')
-        ]);
-
-        const dayEvals = dayRes.data || [];
-
-        const existingData = {
-            rClean: {}, swFan: {}, swBrd: {}, swTsh: {}, swChr: {},
-            aClean: {}, swTls: {}, roomNotes: {}
-        };
-
-        dayEvals.forEach(row => {
-            const room = (row.room_name || '').trim();
-            const isClassSaved = (row.is_classroom_saved === true || row.is_classroom_saved === 'true' || row.is_classroom_saved === 1 || row.is_classroom_saved === '1');
-            const isServSaved  = (row.is_service_saved === true || row.is_service_saved === 'true' || row.is_service_saved === 1 || row.is_service_saved === '1');
-
-            if (isClassSaved) {
-                existingData.rClean[room] = row.r_clean;
-                existingData.swFan[room] = (row.sw_fan === -2);
-                existingData.swBrd[room] = (row.sw_brd === -1);
-                existingData.swTsh[room] = (row.sw_tsh === -1);
-                existingData.swChr[room] = (row.sw_chr === -1);
-                if (row.classroom_note) existingData.roomNotes[room] = row.classroom_note;
-            }
-            if (isServSaved) {
-                existingData.aClean[room] = row.a_clean;
-                existingData.swTls[room] = (row.sw_tls === -2);
-                if (row.service_note) {
-                    existingData.roomNotes[room] = existingData.roomNotes[room] 
-                        ? `${existingData.roomNotes[room]} | ${row.service_note}` 
-                        : row.service_note;
-                }
-            }
-        });
-
-        clean5sExistingData = existingData;
-
-        const processedReport = processClean5sEvaluationsReport(allEvals, targetDate);
-        clean5sCachedRawRecords = processedReport.rawRecords;
-
-        setupClean5sSummaryFilterOptions(processedReport.monthsFilterList);
-        renderClean5sClassroomForm(clean5sRoomsArray);
-        renderClean5sServiceForm(clean5sRoomsArray);
-        updateClean5sSavedStatusUI(clean5sExistingData);
-        renderClean5sDailyReport(processedReport);
-        calculateClean5sAccumulatedScores();
-        updateClean5sDateDisplay(targetDate);
-    } catch (err) {
-        console.error("fetchClean5sDateDataAndRender Error:", err);
-        showToast("เกิดข้อผิดพลาดในการโหลดข้อมูล 5ส.", "error");
-    }
-};
-
-function processClean5sEvaluationsReport(allEvals, targetDateStr) {
-    const THAI_MONTHS_NAMES = [
-        "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน",
-        "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"
-    ];
-
-    const dateMap = {};
-    const monthSet = {};
-
-    (allEvals || []).forEach(row => {
-        const dStr = row.eval_date ? String(row.eval_date).split('T')[0].trim() : '';
-        if (!dStr) return;
-
-        const p = dStr.split('-');
-        let mKey = "";
-        if (p.length === 3) {
-            const dObj = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
-            const mIndex = dObj.getMonth();
-            const yBE = dObj.getFullYear() + 543;
-            mKey = `${THAI_MONTHS_NAMES[mIndex]} ${yBE}`;
-            monthSet[mKey] = `${dObj.getFullYear()}-${String(mIndex + 1).padStart(2, '0')}`;
-        }
-
-        if (!dateMap[dStr]) {
-            dateMap[dStr] = { monthKey: mKey, rooms: {} };
-        }
-
-        const room = (row.room_name || '').trim();
-        if (!room) return;
-
-        const isClassSaved = (row.is_classroom_saved === true || row.is_classroom_saved === 'true' || row.is_classroom_saved === 1 || row.is_classroom_saved === '1');
-        const isServSaved  = (row.is_service_saved === true || row.is_service_saved === 'true' || row.is_service_saved === 1 || row.is_service_saved === '1');
-
-        const rClean = isClassSaved ? (parseInt(row.r_clean, 10) || 0) : 0;
-        const swFan  = isClassSaved ? (parseInt(row.sw_fan, 10) || 0) : 0;
-        const swBrd  = isClassSaved ? (parseInt(row.sw_brd, 10) || 0) : 0;
-        const swTsh  = isClassSaved ? (parseInt(row.sw_tsh, 10) || 0) : 0;
-        const swChr  = isClassSaved ? (parseInt(row.sw_chr, 10) || 0) : 0;
-        const roomTotal = isClassSaved ? (rClean + swFan + swBrd + swTsh + swChr) : 0;
-
-        const aClean = isServSaved ? (parseInt(row.a_clean, 10) || 0) : 0;
-        const swTls  = isServSaved ? (parseInt(row.sw_tls, 10) || 0) : 0;
-        const assignTotal = isServSaved ? (aClean + swTls) : 0;
-
-        const missedItems = [];
-        if (isClassSaved) {
-            if (swFan === -2) missedItems.push("ไม่ปิดไฟ/พัดลม");
-            if (swBrd === -1) missedItems.push("ไม่ลบกระดาน");
-            if (swTsh === -1) missedItems.push("ไม่เทขยะ");
-            if (swChr === -1) missedItems.push("ไม่เก็บเก้าอี้");
-        }
-        if (isServSaved && swTls === -2) {
-            missedItems.push("ไม่เก็บอุปกรณ์");
-        }
-
-        let note = "";
-        if (row.classroom_note && row.service_note) {
-            note = `${row.classroom_note} | ${row.service_note}`;
-        } else {
-            note = row.classroom_note || row.service_note || "";
-        }
-
-        dateMap[dStr].rooms[room] = {
-            roomName: room,
-            isClassSaved: isClassSaved,
-            isServSaved: isServSaved,
-            roomScore: roomTotal,
-            assignScore: assignTotal,
-            totalScore: roomTotal + assignTotal,
-            missedList: missedItems,
-            note: note
-        };
-    });
-
-    const rawRecords = [];
-    let todayRecords = [];
-
-    for (const dStr in dateMap) {
-        const roomsDataList = Object.values(dateMap[dStr].rooms);
-        if (roomsDataList.length > 0) {
-            rawRecords.push({
-                dateStr: dStr,
-                monthKey: dateMap[dStr].monthKey,
-                roomsData: roomsDataList
-            });
-
-            if (dStr === targetDateStr) {
-                todayRecords = roomsDataList;
-            }
-        }
-    }
-
-    const monthsFilterList = [];
-    for (const key in monthSet) {
-        monthsFilterList.push({ text: key, value: monthSet[key] });
-    }
-    monthsFilterList.sort((a, b) => b.value.localeCompare(a.value));
-
-    return {
-        today: todayRecords,
-        rawRecords: rawRecords,
-        monthsFilterList: monthsFilterList
-    };
-}
-
-function setupClean5sSummaryFilterOptions(monthsList) {
-    const filterSelect = document.getElementById("clean5s-summary-period-filter");
-    if (!filterSelect) return;
-    const previousValue = filterSelect.value;
-    filterSelect.innerHTML = "";
-
-    const optTerm = document.createElement("option");
-    optTerm.value = "all";
-    optTerm.innerText = "รวมภาคเรียนที่ 1 ปีการศึกษา 2569";
-    filterSelect.appendChild(optTerm);
-
-    if (monthsList && monthsList.length > 0) {
-        monthsList.forEach(m => {
-            const optM = document.createElement("option");
-            optM.value = m.text;
-            optM.innerText = "เดือน " + m.text;
-            filterSelect.appendChild(optM);
-        });
-    }
-
-    if (previousValue && filterSelect.querySelector(`option[value="${previousValue}"]`)) {
-        filterSelect.value = previousValue;
-    } else {
-        filterSelect.value = "all";
-    }
-}
-
-window.calculateClean5sAccumulatedScores = function() {
-    const filterSelect = document.getElementById("clean5s-summary-period-filter");
-    const filterMode = filterSelect ? filterSelect.value : "all";
-
-    const summaryMap = {};
-    const roomIncidentMap = {};
-    const roomDaysMap = {};
-
-    clean5sRoomsArray.forEach(room => {
-        summaryMap[room] = 0;
-        roomIncidentMap[room] = { fan: 0, brd: 0, tsh: 0, chr: 0, tls: 0 };
-        roomDaysMap[room] = { classDays: 0, servDays: 0, totalDays: 0 };
-    });
-
-    if (clean5sCachedRawRecords && clean5sCachedRawRecords.length > 0) {
-        clean5sCachedRawRecords.forEach(record => {
-            if (filterMode !== "all" && record.monthKey !== filterMode) return;
-
-            if (record.roomsData && Array.isArray(record.roomsData)) {
-                record.roomsData.forEach(rData => {
-                    const rName = (rData.roomName || '').trim();
-                    if (summaryMap[rName] === undefined) {
-                        summaryMap[rName] = 0;
-                        roomIncidentMap[rName] = { fan: 0, brd: 0, tsh: 0, chr: 0, tls: 0 };
-                        roomDaysMap[rName] = { classDays: 0, servDays: 0, totalDays: 0 };
-                    }
-
-                    summaryMap[rName] += parseInt(rData.totalScore, 10) || 0;
-
-                    if (rData.isClassSaved) roomDaysMap[rName].classDays++;
-                    if (rData.isServSaved) roomDaysMap[rName].servDays++;
-                    if (rData.isClassSaved || rData.isServSaved) roomDaysMap[rName].totalDays++;
-
-                    if (rData.missedList && Array.isArray(rData.missedList)) {
-                        rData.missedList.forEach(txt => {
-                            if (!txt) return;
-                            const str = txt.toString();
-                            if (str.includes("พัดลม") || str.includes("ไฟ")) roomIncidentMap[rName].fan++;
-                            else if (str.includes("กระดาน")) roomIncidentMap[rName].brd++;
-                            else if (str.includes("ขยะ")) roomIncidentMap[rName].tsh++;
-                            else if (str.includes("เก้าอี้")) roomIncidentMap[rName].chr++;
-                            else if (str.includes("อุปกรณ์") || str.includes("เก็บของ")) roomIncidentMap[rName].tls++;
-                        });
-                    }
-                });
-            }
-        });
-    }
-
-    const scoredRoomsList = [];
-    let maxScore = 1;
-
-    clean5sRoomsArray.forEach(room => {
-        const scr = summaryMap[room] || 0;
-        if (scr > maxScore) maxScore = scr;
-
-        scoredRoomsList.push({
-            roomName: room,
-            score: scr,
-            stat: roomIncidentMap[room] || { fan: 0, brd: 0, tsh: 0, chr: 0, tls: 0 },
-            days: roomDaysMap[room] || { classDays: 0, servDays: 0, totalDays: 0 }
-        });
-    });
-
-    scoredRoomsList.sort((a, b) => b.score - a.score);
-
-    let currentRank = 1;
-    for (let i = 0; i < scoredRoomsList.length; i++) {
-        if (i > 0 && scoredRoomsList[i].score < scoredRoomsList[i - 1].score) {
-            currentRank = i + 1;
-        }
-        scoredRoomsList[i].rank = currentRank;
-    }
-
-    const mainContainer = document.getElementById("clean5s-unified-summary-container");
-    if (!mainContainer) return scoredRoomsList;
-    mainContainer.innerHTML = "";
-
-    const trackCard = document.createElement("div");
-    trackCard.className = "race-stadium-card";
-
-    let trackHtml = `
-        <div class="stadium-title">
-            <i class="fa-solid fa-flag-checkered"></i> สรุปคะแนนความสะอาดสะสม
-        </div>
-        <div class="stadium-controls">
-            <button type="button" class="stadium-btn-toggle-all" id="clean5sMasterToggleLanesBtn" onclick="toggleAllClean5sLanesVisibility()">📂 แสดงข้อมูลทั้งหมด</button>
-        </div>
-    `;
-
-    clean5sRoomsArray.forEach((roomName, index) => {
-        const currentRoomObj = scoredRoomsList.find(x => x.roomName === roomName);
-        const currentScore = currentRoomObj ? currentRoomObj.score : 0;
-        const currentRankNum = currentRoomObj ? currentRoomObj.rank : "-";
-        const currentStatObj = currentRoomObj ? currentRoomObj.stat : { fan: 0, brd: 0, tsh: 0, chr: 0, tls: 0 };
-        const currentDaysObj = currentRoomObj ? currentRoomObj.days : { classDays: 0, servDays: 0, totalDays: 0 };
-
-        let runPercent = Math.floor((currentScore / maxScore) * 100);
-        if (runPercent < 0) runPercent = 0;
-        if (runPercent > 100) runPercent = 100;
-
-        let badgeRankText = "";
-        if (currentRankNum === 1) badgeRankText = "🥇";
-        else if (currentRankNum === 2) badgeRankText = "🥈";
-        else if (currentRankNum === 3) badgeRankText = "🥉";
-        else {
-            badgeRankText = `<span class="other-rank-circle">${currentRankNum}</span>`;
-        }
-
-        const laneColorIdx = index % 6;
-
-        trackHtml += `
-            <div class="lane-accordion-group">
-                <div class="single-lane lane-color-${laneColorIdx}" onclick="toggleClean5sLaneDetails('${roomName}')">
-                    <div class="lane-lane-line"></div>
-                    <div class="lane-finish-flag"></div>
-                    <div class="lane-runner-flow">
-                        <div class="lane-spacer-drive" style="width: ${runPercent}%;"></div>
-                        <div class="lane-car-badge">
-                            <div class="runner-line-rank">${badgeRankText}</div>
-                            <div class="runner-line-room">${roomName} (${currentScore})</div>
-                        </div>
-                    </div>
-                </div>
-                
-                <div class="lane-collapsed-details" id="clean5s_details_lane_${roomName}">
-                    <div class="sc-horizontal-badge-row">
-                        <div class="sc-badge-unit">
-                            <span class="sc-badge-circle ${currentStatObj.fan > 0 ? 'circle-orange' : 'circle-grey'}">💡</span>
-                            <span class="sc-badge-label">ไม่ปิดไฟ (<span class="sum-orange-num">${currentStatObj.fan}</span>)</span>
-                        </div>
-                        <div class="sc-badge-unit">
-                            <span class="sc-badge-circle ${currentStatObj.brd > 0 ? 'circle-orange' : 'circle-grey'}">📋</span>
-                            <span class="sc-badge-label">ไม่ลบกระดาน (<span class="sum-orange-num">${currentStatObj.brd}</span>)</span>
-                        </div>
-                        <div class="sc-badge-unit">
-                            <span class="sc-badge-circle ${currentStatObj.tsh > 0 ? 'circle-orange' : 'circle-grey'}">🗑️</span>
-                            <span class="sc-badge-label">ไม่เทขยะ (<span class="sum-orange-num">${currentStatObj.tsh}</span>)</span>
-                        </div>
-                        <div class="sc-badge-unit">
-                            <span class="sc-badge-circle ${currentStatObj.chr > 0 ? 'circle-orange' : 'circle-grey'}">🪑</span>
-                            <span class="sc-badge-label">ไม่เก็บเก้าอี้ (<span class="sum-orange-num">${currentStatObj.chr}</span>)</span>
-                        </div>
-                        <div class="sc-badge-unit">
-                            <span class="sc-badge-circle ${currentStatObj.tls > 0 ? 'circle-orange' : 'circle-grey'}">🧹</span>
-                            <span class="sc-badge-label">ไม่เก็บอุปกรณ์ (<span class="sum-orange-num">${currentStatObj.tls}</span>)</span>
-                        </div>
-                        
-                        <div class="sc-badge-unit">
-                            <span class="sc-badge-circle circle-green-star">⭐</span>
-                            <span class="sc-badge-label label-green-star">คะแนนสะสม (<strong>${currentScore}</strong>)</span>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        `;
-    });
-    trackCard.innerHTML = trackHtml;
-    mainContainer.appendChild(trackCard);
-
-    clean5sAllExpandedState = false;
-    return scoredRoomsList;
-};
-
-window.renderClean5sClassroomForm = function(rooms) {
-    const container = document.getElementById("clean5s-classroom-container");
-    if (!container) return;
-    container.innerHTML = "";
-
-    rooms.forEach(room => {
-        const card = document.createElement("div");
-        card.className = "clean5s-card";
-        card.id = "clean5s_card_class_" + room;
-
-        card.innerHTML = `
-            <div style="text-align: center; margin-bottom: 8px;">
-                <div class="clean5s-room-tag">
-                    <i class="fa-solid fa-chalkboard-user"></i>
-                    <span>ห้อง ${escapeClean5sHtml(room)}</span>
-                </div>
-            </div>
-
-            <div class="clean5s-section-title clean5s-title-area1">ความสะอาดห้องเรียน</div>
-            <div class="clean5s-score-group">
-                <input type="radio" name="clean5s_r_clean_${room}" id="clean5s_rc_5_${room}" value="5" checked>
-                <label class="clean5s-score-btn btn-score-high" for="clean5s_rc_5_${room}">ดี (5)</label>
-                <input type="radio" name="clean5s_r_clean_${room}" id="clean5s_rc_3_${room}" value="3">
-                <label class="clean5s-score-btn btn-score-med" for="clean5s_rc_3_${room}">พอใช้ (3)</label>
-                <input type="radio" name="clean5s_r_clean_${room}" id="clean5s_rc_0_${room}" value="0">
-                <label class="clean5s-score-btn btn-score-low" for="clean5s_rc_0_${room}">ปรับปรุง (0)</label>
-            </div>
-            
-            <div class="clean5s-switch-grid">
-                <div>
-                    <input type="checkbox" id="clean5s_sw_fan_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_fan_${room}">💡 ไม่ปิดไฟ/พัดลม (-2)</label>
-                </div>
-                <div>
-                    <input type="checkbox" id="clean5s_sw_chr_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_chr_${room}">🪑 ไม่เก็บเก้าอี้ (-1)</label>
-                </div>
-                <div>
-                    <input type="checkbox" id="clean5s_sw_brd_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_brd_${room}">📋 ไม่ลบกระดาน (-1)</label>
-                </div>
-                <div>
-                    <input type="checkbox" id="clean5s_sw_tsh_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_tsh_${room}">🗑️ ไม่เทขยะ (-1)</label>
-                </div>
-            </div>
-            
-            <div style="margin-top: 8px;">
-                <input type="text" id="clean5s_note_class_${room}" class="clean5s-note-input" placeholder="📝 หมายเหตุห้อง ${escapeClean5sHtml(room)}...">
-            </div>
-        `;
-        container.appendChild(card);
-
-        if (clean5sExistingData && clean5sExistingData.rClean && clean5sExistingData.rClean[room] !== undefined) {
-            const rVal = clean5sExistingData.rClean[room];
-            const radR = document.querySelector(`input[name="clean5s_r_clean_${room}"][value="${rVal}"]`);
-            if (radR) radR.checked = true;
-
-            const swFanEl = document.getElementById(`clean5s_sw_fan_${room}`);
-            const swBrdEl = document.getElementById(`clean5s_sw_brd_${room}`);
-            const swTshEl = document.getElementById(`clean5s_sw_tsh_${room}`);
-            const swChrEl = document.getElementById(`clean5s_sw_chr_${room}`);
-            const noteEl  = document.getElementById(`clean5s_note_class_${room}`);
-
-            if (swFanEl) swFanEl.checked = (clean5sExistingData.swFan[room] === true);
-            if (swBrdEl) swBrdEl.checked = (clean5sExistingData.swBrd[room] === true);
-            if (swTshEl) swTshEl.checked = (clean5sExistingData.swTsh[room] === true);
-            if (swChrEl) swChrEl.checked = (clean5sExistingData.swChr[room] === true);
-            if (noteEl) noteEl.value = clean5sExistingData.roomNotes[room] || "";
-        }
-    });
-};
-
-window.renderClean5sServiceForm = function(rooms) {
-    const container = document.getElementById("clean5s-service-container");
-    if (!container) return;
-    container.innerHTML = "";
-
-    rooms.forEach(room => {
-        const card = document.createElement("div");
-        card.className = "clean5s-card";
-        card.id = "clean5s_card_service_" + room;
-
-        card.innerHTML = `
-            <div style="text-align: center; margin-bottom: 8px;">
-                <div class="clean5s-room-tag" style="background: linear-gradient(135deg, #E8F5E9, #C8E6C9); color: #2E7D32; border-color: #A5D6A7;">
-                    <i class="fa-solid fa-broom"></i>
-                    <span>เขตบริการ : ${escapeClean5sHtml(room)}</span>
-                </div>
-            </div>
-
-            <div class="clean5s-section-title clean5s-title-area2">ความสะอาดเขตบริการ</div>
-            <div class="clean5s-score-group">
-                <input type="radio" name="clean5s_a_clean_${room}" id="clean5s_ac_5_${room}" value="5" checked>
-                <label class="clean5s-score-btn btn-score-high" for="clean5s_ac_5_${room}">ดี (5)</label>
-                <input type="radio" name="clean5s_a_clean_${room}" id="clean5s_ac_3_${room}" value="3">
-                <label class="clean5s-score-btn btn-score-med" for="clean5s_ac_3_${room}">พอใช้ (3)</label>
-                <input type="radio" name="clean5s_a_clean_${room}" id="clean5s_ac_0_${room}" value="0">
-                <label class="clean5s-score-btn btn-score-low" for="clean5s_ac_0_${room}">ปรับปรุง (0)</label>
-            </div>
-            
-            <div class="clean5s-switch-grid" style="grid-template-columns: 1fr;">
-                <div>
-                    <input type="checkbox" id="clean5s_sw_tls_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_tls_${room}">🧹 ไม่เก็บอุปกรณ์ (-2)</label>
-                </div>
-            </div>
-            
-            <div style="margin-top: 8px;">
-                <input type="text" id="clean5s_note_service_${room}" class="clean5s-note-input" placeholder="📝 หมายเหตุเขตบริการ ${escapeClean5sHtml(room)}...">
-            </div>
-        `;
-        container.appendChild(card);
-
-        if (clean5sExistingData && clean5sExistingData.aClean && clean5sExistingData.aClean[room] !== undefined) {
-            const aVal = clean5sExistingData.aClean[room];
-            const radA = document.querySelector(`input[name="clean5s_a_clean_${room}"][value="${aVal}"]`);
-            if (radA) radA.checked = true;
-
-            const swTlsEl = document.getElementById(`clean5s_sw_tls_${room}`);
-            const noteEl  = document.getElementById(`clean5s_note_service_${room}`);
-
-            if (swTlsEl) swTlsEl.checked = (clean5sExistingData.swTls[room] === true);
-            if (noteEl) noteEl.value = clean5sExistingData.roomNotes[room] || "";
-        }
-    });
-};
-
-function updateClean5sSavedStatusUI(existingData) {
-    const fabBtn = document.getElementById("clean5s-fab-btn");
-    const fabIcon = document.getElementById("clean5s-fab-icon");
-    if (!fabBtn || !fabIcon) return;
-
-    if (clean5sCurrentSubTab === "classroom") {
-        fabBtn.className = "clean5s-fab-btn";
-        if (existingData && existingData.rClean && Object.keys(existingData.rClean).length > 0) {
-            fabBtn.classList.add("is-saved");
-            fabIcon.className = "fa-solid fa-circle-check";
-            fabBtn.title = "บันทึกข้อมูลห้องเรียนแล้ว (คลิกเพื่อบันทึกซ้ำ)";
-        } else {
-            fabIcon.className = "fa-solid fa-floppy-disk";
-            fabBtn.title = "บันทึกข้อมูลห้องเรียน";
-        }
-    } else if (clean5sCurrentSubTab === "service") {
-        fabBtn.className = "clean5s-fab-btn";
-        if (existingData && existingData.aClean && Object.keys(existingData.aClean).length > 0) {
-            fabBtn.classList.add("is-saved");
-            fabIcon.className = "fa-solid fa-circle-check";
-            fabBtn.title = "บันทึกข้อมูลเขตบริการแล้ว (คลิกเพื่อบันทึกซ้ำ)";
-        } else {
-            fabIcon.className = "fa-solid fa-floppy-disk";
-            fabBtn.title = "บันทึกข้อมูลเขตบริการ";
-        }
-    }
-}
-
-window.renderClean5sDailyReport = function(data) {
-    const dailyContainer = document.getElementById("clean5s-daily-list-container");
-    if (!dailyContainer) return;
-
-    if (!data || !data.today || data.today.length === 0) {
-        dailyContainer.innerHTML = `<div style="text-align: center; padding: 25px; color: #94A3B8; font-size: 0.9rem;">ยังไม่มีข้อมูลคะแนนของวันที่เลือก กรุณากรอกข้อมูลในแท็บบันทึกคะแนน</div>`;
-    } else {
-        dailyContainer.innerHTML = "";
-
-        data.today.forEach(item => {
-            const cardBox = document.createElement("div");
-            cardBox.className = "compact-daily-card";
-
-            let missedHtml = "";
-            if (item.missedList && Array.isArray(item.missedList) && item.missedList.length > 0) {
-                missedHtml += `<div class="missed-badge-box">`;
-                item.missedList.forEach(mItem => {
-                    missedHtml += `<span class="missed-item-pill">❌ ${escapeClean5sHtml(mItem)}</span>`;
-                });
-                missedHtml += `</div>`;
-            } else {
-                missedHtml = `<div style="color: #10B981; margin-top: 4px; font-size: 0.8rem; font-weight: 700;">✨ สะอาดเรียบร้อยครบถ้วน</div>`;
-            }
-
-            const roomScoreNum = parseInt(item.roomScore, 10) || 0;
-            const assignScoreNum = parseInt(item.assignScore, 10) || 0;
-            const totalScoreNum = parseInt(item.totalScore, 10) || (roomScoreNum + assignScoreNum);
-
-            let scoreColorClass = "score-total-med";
-            if (totalScoreNum >= 8) {
-                scoreColorClass = "score-total-high";
-            } else if (totalScoreNum < 5) {
-                scoreColorClass = "score-total-low";
-            }
-
-            cardBox.innerHTML = `
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
-                    <div style="font-weight: 700; color: #1E293B; font-size: 0.95rem;">ห้อง ${escapeClean5sHtml(item.roomName)}</div>
-                    <div style="display: flex; gap: 4px; align-items: center;">
-                        <span class="compact-score-pill score-pill-main">ห้อง: ${roomScoreNum}</span>
-                        <span class="compact-score-pill score-pill-sub">เขต: ${assignScoreNum}</span>
-                        <span class="score-pill-total-large ${scoreColorClass}">รวม: ${totalScoreNum}</span>
-                    </div>
-                </div>
-                <div>${missedHtml}</div>
-                ${item.note ? `<div class="dash-note-box-themed"><i class="fa-solid fa-thumbtack" style="font-size: 13px; margin-top: 2px;"></i><span>${escapeClean5sHtml(item.note)}</span></div>` : ""}
-            `;
-            dailyContainer.appendChild(cardBox);
-        });
-    }
-};
-
-
-window.toggleClean5sLaneDetails = function(roomName) {
-    const element = document.getElementById("clean5s_details_lane_" + roomName);
-    if (element) {
-        element.classList.toggle("show-details");
-    }
-};
-
-window.toggleAllClean5sLanesVisibility = function() {
-    clean5sAllExpandedState = !clean5sAllExpandedState;
-    const btn = document.getElementById("clean5sMasterToggleLanesBtn");
-    const allDetailBoxes = document.querySelectorAll("#clean5s-unified-summary-container .lane-collapsed-details");
-
-    allDetailBoxes.forEach(box => {
-        if (clean5sAllExpandedState) {
-            box.classList.add("show-details");
-        } else {
-            box.classList.remove("show-details");
-        }
-    });
-
-    if (btn) {
-        btn.innerText = clean5sAllExpandedState ? "🗂️ ซ่อนข้อมูลทั้งหมด" : "📂 แสดงข้อมูลทั้งหมด";
-    }
-};
-
-window.switchClean5sTab = function(tab) {
-    clean5sCurrentSubTab = tab;
-
-    const tabs = ["classroom", "service", "daily", "summary"];
-    tabs.forEach(t => {
-        const btn = document.getElementById(`clean5s-tab-${t}`);
-        const page = document.getElementById(`clean5s-page-${t}`);
-        if (btn) btn.classList.remove("active");
-        if (page) page.style.display = "none";
-    });
-
-    const activeBtn = document.getElementById(`clean5s-tab-${tab}`);
-    const activePage = document.getElementById(`clean5s-page-${tab}`);
-    if (activeBtn) activeBtn.classList.add("active");
-    if (activePage) activePage.style.display = "block";
-
-    const datePickerWrapper = document.getElementById("clean5s-date-picker-wrapper");
-    const fabBtn = document.getElementById("clean5s-fab-btn");
-    const fabIcon = document.getElementById("clean5s-fab-icon");
-
-    if (tab === "classroom" || tab === "service") {
-        if (datePickerWrapper) datePickerWrapper.style.display = "flex";
-        if (fabBtn) fabBtn.className = "clean5s-fab-btn";
-        updateClean5sSavedStatusUI(clean5sExistingData);
-    } else if (tab === "daily") {
-        if (datePickerWrapper) datePickerWrapper.style.display = "flex";
-        if (fabBtn) {
-            fabBtn.className = "clean5s-fab-btn mode-screenshot";
-            if (fabIcon) fabIcon.className = "fa-solid fa-camera";
-            fabBtn.title = "ถ่ายภาพสรุปประจำวัน";
-        }
-    } else if (tab === "summary") {
-        if (datePickerWrapper) datePickerWrapper.style.display = "none";
-        calculateClean5sAccumulatedScores();
-        if (fabBtn) {
-            fabBtn.className = "clean5s-fab-btn mode-screenshot";
-            if (fabIcon) fabIcon.className = "fa-solid fa-camera";
-            fabBtn.title = "ถ่ายภาพสรุปผลสะสม";
-        }
-    }
-};
-
-window.handleClean5sDateChange = async function() {
-    const pickedDate = document.getElementById("clean5s-target-date-select").value;
-    if (!pickedDate) return;
-    clean5sSelectedDate = pickedDate;
-    await fetchClean5sDateDataAndRender(pickedDate);
-};
-
-window.handleClean5sFabClick = function() {
-    if (clean5sCurrentSubTab === "classroom" || clean5sCurrentSubTab === "service") {
-        saveClean5sData(clean5sCurrentSubTab);
-    } else if (clean5sCurrentSubTab === "daily") {
-        generateClean5sScreenshot("daily");
-    } else if (clean5sCurrentSubTab === "summary") {
-        generateClean5sScreenshot("summary");
-    }
-};
-
-window.saveClean5sData = async function(type) {
-    const db = getSupabase();
-    if (!db) {
-        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้", "error");
-        return;
-    }
-
-    setLoader(true);
-    try {
-        const recordsToUpsert = [];
-
-        clean5sRoomsArray.forEach(roomName => {
-            if (type === "classroom") {
-                const radChecked = document.querySelector(`input[name="clean5s_r_clean_${roomName}"]:checked`);
-                const rClean = radChecked ? parseInt(radChecked.value, 10) : 5;
-                const swFan  = document.getElementById(`clean5s_sw_fan_${roomName}`)?.checked ? -2 : 0;
-                const swBrd  = document.getElementById(`clean5s_sw_brd_${roomName}`)?.checked ? -1 : 0;
-                const swTsh  = document.getElementById(`clean5s_sw_tsh_${roomName}`)?.checked ? -1 : 0;
-                const swChr  = document.getElementById(`clean5s_sw_chr_${roomName}`)?.checked ? -1 : 0;
-                const note   = document.getElementById(`clean5s_note_class_${roomName}`)?.value.trim() || "";
-
-                recordsToUpsert.push({
-                    eval_date: clean5sSelectedDate,
-                    room_name: roomName,
-                    r_clean: rClean,
-                    sw_fan: swFan,
-                    sw_brd: swBrd,
-                    sw_tsh: swTsh,
-                    sw_chr: swChr,
-                    classroom_note: note,
-                    is_classroom_saved: true
-                });
-            } else if (type === "service") {
-                const radChecked = document.querySelector(`input[name="clean5s_a_clean_${roomName}"]:checked`);
-                const aClean = radChecked ? parseInt(radChecked.value, 10) : 5;
-                const swTls  = document.getElementById(`clean5s_sw_tls_${roomName}`)?.checked ? -2 : 0;
-                const note   = document.getElementById(`clean5s_note_service_${roomName}`)?.value.trim() || "";
-
-                recordsToUpsert.push({
-                    eval_date: clean5sSelectedDate,
-                    room_name: roomName,
-                    a_clean: aClean,
-                    sw_tls: swTls,
-                    service_note: note,
-                    is_service_saved: true
-                });
-            }
-        });
-
-        const { data, error } = await db.from('evaluations').upsert(recordsToUpsert, { onConflict: 'eval_date,room_name' });
-
-        if (error) {
-            console.error("Supabase Evaluations Save Error:", error);
-            showToast("บันทึกล้มเหลว: " + error.message, "error");
-        } else {
-            showToast("บันทึกข้อมูลความสะอาดเรียบร้อย ⚡", "success");
-            clean5sEvaluatedDatesSet.add(clean5sSelectedDate);
-            if (clean5sFlatpickrInstance) {
-                clean5sFlatpickrInstance.redraw();
-            }
-            await fetchClean5sDateDataAndRender(clean5sSelectedDate);
-        }
-    } catch (err) {
-        console.error("saveClean5sData Error:", err);
-        showToast("เกิดข้อผิดพลาดในการบันทึกข้อมูล", "error");
-    } finally {
-        setLoader(false);
-    }
-};
-
-window.generateClean5sScreenshot = function(type) {
-    if (typeof html2canvas === 'undefined') {
-        showToast("กำลังโหลดระบบประมวลผลรูปภาพ กรุณาลองใหม่อีกครั้ง", "warning");
-        return;
-    }
-
-    setLoader(true);
-    const secretBox = document.getElementById("secretScreenshotBox");
-    if (!secretBox) {
-        setLoader(false);
-        return;
-    }
-
-    secretBox.className = "secret-screenshot-box";
-    secretBox.innerHTML = "";
-
-    const dateText = formatClean5sThaiDate(clean5sSelectedDate) || clean5sSelectedDate;
-
-    const banner = document.createElement("div");
-    banner.className = "screenshot-title-banner";
-
-    if (type === "daily") {
-        secretBox.classList.add("width-daily-screenshot");
-        clean5sLatestFileName = "รายงานความสะอาดประจำวัน_" + clean5sSelectedDate;
-        banner.innerHTML = `
-            <h3 style="margin: 0; color: #FF6B8B; font-weight: 700; font-size: 1.3rem;">📋 รายงานผลการทำความสะอาด</h3>
-            <div style="background: white; border: 1px solid #FFD1DC; color: #5D576B; display: inline-block; padding: 3px 12px; border-radius: 8px; font-weight: 700; margin-top: 6px; font-size: 0.9rem;">
-                ประจำวันที่: ${escapeClean5sHtml(dateText)}
-            </div>
-        `;
-        secretBox.appendChild(banner);
-
-        const originalCards = document.querySelectorAll("#clean5s-daily-list-container .compact-daily-card");
-        if (originalCards.length === 0) {
-            const noDataBox = document.createElement("div");
-            noDataBox.style.textAlign = "center";
-            noDataBox.style.padding = "20px";
-            noDataBox.style.color = "#94A3B8";
-            noDataBox.innerText = "ไม่มีข้อมูลในวันนี้";
-            secretBox.appendChild(noDataBox);
-        } else {
-            const grid2Col = document.createElement("div");
-            grid2Col.className = "screenshot-daily-grid-2col";
-            originalCards.forEach(card => {
-                grid2Col.appendChild(card.cloneNode(true));
-            });
-            secretBox.appendChild(grid2Col);
-        }
-    } else {
-        secretBox.classList.add("width-summary-screenshot");
-        const filterSelect = document.getElementById("clean5s-summary-period-filter");
-        const filterText = filterSelect && filterSelect.options[filterSelect.selectedIndex] 
-            ? filterSelect.options[filterSelect.selectedIndex].text 
-            : "ภาพรวม";
-        clean5sLatestFileName = "รายงานคะแนนความสะอาดสะสม_" + (filterSelect ? filterSelect.value : "all");
-
-        banner.innerHTML = `
-            <h3 style="margin: 0; color: #FF6B8B; font-weight: 700; font-size: 1.3rem;">🏆 สรุปคะแนนการทำความสะอาด</h3>
-            <div style="background: white; border: 1px solid #FFD1DC; color: #5D576B; display: inline-block; padding: 3px 12px; border-radius: 8px; font-weight: 700; margin-top: 6px; font-size: 0.9rem;">
-                ประจำ: ${escapeClean5sHtml(filterText)}
-            </div>
-        `;
-        secretBox.appendChild(banner);
-
-        const scoredList = calculateClean5sAccumulatedScores();
-        let maxScore = 1;
-        scoredList.forEach(x => { if (x.score > maxScore) maxScore = x.score; });
-
-        const mainContentWrapper = document.createElement("div");
-        mainContentWrapper.style.padding = "0 8px";
-
-        clean5sRoomsArray.forEach((roomName, index) => {
-            const currentRoomObj = scoredList.find(x => x.roomName === roomName);
-            const currentScore = currentRoomObj ? currentRoomObj.score : 0;
-            const currentRankNum = currentRoomObj ? currentRoomObj.rank : "-";
-            const currentStatObj = currentRoomObj ? currentRoomObj.stat : { fan: 0, brd: 0, tsh: 0, chr: 0, tls: 0 };
-
-            let runPercent = Math.floor((currentScore / maxScore) * 100);
-            if (runPercent < 0) runPercent = 0;
-            if (runPercent > 100) runPercent = 100;
-
-            let badgeRankText = "";
-            if (currentRankNum === 1) badgeRankText = "🥇";
-            else if (currentRankNum === 2) badgeRankText = "🥈";
-            else if (currentRankNum === 3) badgeRankText = "🥉";
-            else {
-                badgeRankText = `<span class="other-rank-circle">${currentRankNum}</span>`;
-            }
-
-            const laneColorIdx = index % 6;
-
-            const rowItem = document.createElement("div");
-            rowItem.className = "screenshot-row-item";
-
-            const trackWrapper = document.createElement("div");
-            trackWrapper.className = "sc-track-wrapper";
-            trackWrapper.innerHTML = `
-                <div class="lane-accordion-group" style="margin: 0;">
-                    <div class="single-lane lane-color-${laneColorIdx}">
-                        <div class="lane-lane-line"></div>
-                        <div class="lane-finish-flag"></div>
-                        <div class="lane-runner-flow">
-                            <div class="lane-spacer-drive" style="width: ${runPercent}%;"></div>
-                            <div class="lane-car-badge">
-                                <div class="runner-line-rank">${badgeRankText}</div>
-                                <div class="runner-line-room">${escapeClean5sHtml(roomName)} (${currentScore})</div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            `;
-
-            const infoWrapper = document.createElement("div");
-            infoWrapper.className = "sc-info-wrapper";
-            infoWrapper.innerHTML = `
-                <div class="sc-horizontal-badge-row">
-                    <div class="sc-badge-unit">
-                        <span class="sc-badge-circle ${currentStatObj.fan > 0 ? 'circle-orange' : 'circle-grey'}">💡</span>
-                        <span class="sc-badge-label">ไม่ปิดไฟ (<span class="sum-orange-num">${currentStatObj.fan}</span>)</span>
-                    </div>
-                    <div class="sc-badge-unit">
-                        <span class="sc-badge-circle ${currentStatObj.brd > 0 ? 'circle-orange' : 'circle-grey'}">📋</span>
-                        <span class="sc-badge-label">ไม่ลบกระดาน (<span class="sum-orange-num">${currentStatObj.brd}</span>)</span>
-                    </div>
-                    <div class="sc-badge-unit">
-                        <span class="sc-badge-circle ${currentStatObj.tsh > 0 ? 'circle-orange' : 'circle-grey'}">🗑️</span>
-                        <span class="sc-badge-label">ไม่เทขยะ (<span class="sum-orange-num">${currentStatObj.tsh}</span>)</span>
-                    </div>
-                    <div class="sc-badge-unit">
-                        <span class="sc-badge-circle ${currentStatObj.chr > 0 ? 'circle-orange' : 'circle-grey'}">🪑</span>
-                        <span class="sc-badge-label">ไม่เก็บเก้าอี้ (<span class="sum-orange-num">${currentStatObj.chr}</span>)</span>
-                    </div>
-                    <div class="sc-badge-unit">
-                        <span class="sc-badge-circle ${currentStatObj.tls > 0 ? 'circle-orange' : 'circle-grey'}">🧹</span>
-                        <span class="sc-badge-label">ไม่เก็บอุปกรณ์ (<span class="sum-orange-num">${currentStatObj.tls}</span>)</span>
-                    </div>
-                    <div class="sc-badge-unit">
-                        <span class="sc-badge-circle circle-green-star">⭐</span>
-                        <span class="sc-badge-label label-green-star">คะแนนสะสม (<strong>${currentScore}</strong>)</span>
-                    </div>
-                </div>
-            `;
-
-            rowItem.appendChild(trackWrapper);
-            rowItem.appendChild(infoWrapper);
-            mainContentWrapper.appendChild(rowItem);
-        });
-
-        secretBox.appendChild(mainContentWrapper);
-    }
-
-    setTimeout(() => {
-        const renderWidth = (type === "daily") ? 960 : 1080;
-
-        html2canvas(secretBox, {
-            scale: 2,
-            useCORS: true,
-            backgroundColor: "#FFF9F2",
-            windowWidth: renderWidth
-        }).then(canvas => {
-            secretBox.innerHTML = "";
-
-            const modalRenderArea = document.getElementById("clean5sModalRenderArea");
-            if (!modalRenderArea) {
-                setLoader(false);
-                return;
-            }
-            modalRenderArea.innerHTML = "";
-
-            clean5sLatestBlobUrl = canvas.toDataURL('image/png');
-
-            const imgElement = document.createElement("img");
-            imgElement.src = clean5sLatestBlobUrl;
-            modalRenderArea.appendChild(imgElement);
-
-            try {
-                const link = document.createElement('a');
-                link.download = clean5sLatestFileName + '.png';
-                link.href = clean5sLatestBlobUrl;
-                link.click();
-            } catch (e) {
-                console.warn("Auto-download blocked by browser permission.");
-            }
-
-            const overlayModal = document.getElementById("clean5sImagePreviewModal");
-            if (overlayModal) overlayModal.classList.add("show");
-            resetClean5sZoomState();
-            setLoader(false);
-        }).catch(err => {
-            secretBox.innerHTML = "";
-            console.error("html2canvas error:", err);
-            showToast("เกิดข้อผิดพลาดในการประมวลผลรูปภาพ", "error");
-            setLoader(false);
-        });
-    }, 450);
-};
-
-window.closeClean5sPreviewModal = function() {
-    const overlayModal = document.getElementById("clean5sImagePreviewModal");
-    if (overlayModal) overlayModal.classList.remove("show");
-};
-
-function setupClean5sMobileZoomAndPan() {
-    const renderArea = document.getElementById("clean5sModalRenderArea");
-    if (!renderArea) return;
-
-    renderArea.addEventListener("wheel", e => {
-        e.preventDefault();
-        const img = renderArea.querySelector("img");
-        if (!img) return;
-
-        const delta = e.deltaY < 0 ? 0.12 : -0.12;
-        clean5sScale = Math.min(Math.max(0.5, clean5sScale + delta), 4);
-        updateClean5sImageTransformStyle();
-    }, { passive: false });
-
-    renderArea.addEventListener("touchstart", e => {
-        const img = renderArea.querySelector("img");
-        if (!img) return;
-
-        if (e.touches.length === 1) {
-            clean5sIsDragging = true;
-            clean5sStartTouchX = e.touches[0].clientX - clean5sCurrentX;
-            clean5sStartTouchY = e.touches[0].clientY - clean5sCurrentY;
-        } else if (e.touches.length === 2) {
-            clean5sIsDragging = false;
-            clean5sStartDistance = Math.hypot(
-                e.touches[0].clientX - e.touches[1].clientX,
-                e.touches[0].clientY - e.touches[1].clientY
-            );
-            clean5sBaseScale = clean5sScale;
-        }
-    });
-
-    renderArea.addEventListener("touchmove", e => {
-        const img = renderArea.querySelector("img");
-        if (!img) return;
-
-        if (e.touches.length === 1 && clean5sIsDragging) {
-            e.preventDefault();
-            clean5sCurrentX = e.touches[0].clientX - clean5sStartTouchX;
-            clean5sCurrentY = e.touches[0].clientY - clean5sStartTouchY;
-            updateClean5sImageTransformStyle();
-        } else if (e.touches.length === 2) {
-            e.preventDefault();
-            const currentDistance = Math.hypot(
-                e.touches[0].clientX - e.touches[1].clientX,
-                e.touches[0].clientY - e.touches[1].clientY
-            );
-            const factor = currentDistance / (clean5sStartDistance || 1);
-            clean5sScale = Math.min(Math.max(0.5, clean5sBaseScale * factor), 4);
-            updateClean5sImageTransformStyle();
-        }
-    }, { passive: false });
-
-    renderArea.addEventListener("touchend", e => {
-        if (e.touches.length === 0) clean5sIsDragging = false;
-    });
-
-    renderArea.addEventListener("mousedown", e => {
-        clean5sIsDragging = true;
-        clean5sStartTouchX = e.clientX - clean5sCurrentX;
-        clean5sStartTouchY = e.clientY - clean5sCurrentY;
-    });
-
-    window.addEventListener("mousemove", e => {
-        if (clean5sIsDragging && e.touches === undefined) {
-            clean5sCurrentX = e.clientX - clean5sStartTouchX;
-            clean5sCurrentY = e.clientY - clean5sStartTouchY;
-            updateClean5sImageTransformStyle();
-        }
-    });
-
-    window.addEventListener("mouseup", () => { clean5sIsDragging = false; });
-}
-
-function updateClean5sImageTransformStyle() {
-    const modalArea = document.getElementById("clean5sModalRenderArea");
-    if (!modalArea) return;
-    const img = modalArea.querySelector("img");
-    if (img) {
-        img.style.transform = `translate(${clean5sCurrentX}px, ${clean5sCurrentY}px) scale(${clean5sScale})`;
-    }
-}
-
-function resetClean5sZoomState() {
-    clean5sScale = 1;
-    clean5sCurrentX = 0;
-    clean5sCurrentY = 0;
-    updateClean5sImageTransformStyle();
-}
 

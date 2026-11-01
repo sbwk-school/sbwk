@@ -31,6 +31,15 @@ let clean5sCurrentX = 0, clean5sCurrentY = 0;
 let clean5sActiveYear = "2569";
 let clean5sActiveTerm = "1";
 let clean5sActiveAcademicTitle = "ภาคเรียนที่ 1 ปีการศึกษา 2569";
+let clean5sAcademicYearsList = [];
+let clean5sAcademicConfig = {
+    year: "2569",
+    term: "1",
+    term1_start: "2026-05-16",
+    term1_end: "2026-10-10",
+    term2_start: "2026-11-01",
+    term2_end: "2027-03-31"
+};
 
 function updateClean5sAcademicHeaderUI() {
     clean5sActiveAcademicTitle = `ภาคเรียนที่ ${clean5sActiveTerm} ปีการศึกษา ${clean5sActiveYear}`;
@@ -50,41 +59,63 @@ window.syncClean5sAcademicSettings = async function(db) {
             const parsed = JSON.parse(saved);
             if (parsed.academic_year) localYear = String(parsed.academic_year);
             if (parsed.current_term) localTerm = String(parsed.current_term);
+            if (parsed.term1_start) clean5sAcademicConfig.term1_start = parsed.term1_start;
+            if (parsed.term1_end) clean5sAcademicConfig.term1_end = parsed.term1_end;
+            if (parsed.term2_start) clean5sAcademicConfig.term2_start = parsed.term2_start;
+            if (parsed.term2_end) clean5sAcademicConfig.term2_end = parsed.term2_end;
+            if (parsed.academic_years && Array.isArray(parsed.academic_years)) {
+                clean5sAcademicYearsList = parsed.academic_years;
+            }
         }
     } catch (e) {
         console.warn("Could not read local academic settings in clean5s", e);
     }
 
-    if (localYear) clean5sActiveYear = localYear;
-    if (localTerm) clean5sActiveTerm = localTerm;
+    if (localYear) {
+        clean5sActiveYear = localYear;
+        clean5sAcademicConfig.year = localYear;
+    }
+    if (localTerm) {
+        clean5sActiveTerm = localTerm;
+        clean5sAcademicConfig.term = localTerm;
+    }
     updateClean5sAcademicHeaderUI();
 
-    // 2. ซิงค์จาก Supabase Cloud (ตาราง academic_years แถวที่ is_current = true)
+    // 2. ซิงค์จาก Supabase Cloud (ตาราง academic_years)
     if (db) {
         try {
-            const { data, error } = await db.from('academic_years').select('*').eq('is_current', true).limit(1);
+            const { data, error } = await db.from('academic_years').select('*').order('year', { ascending: true });
             if (!error && data && data.length > 0) {
-                const actYear = data[0];
-                clean5sActiveYear = String(actYear.year || clean5sActiveYear);
+                clean5sAcademicYearsList = data;
+                const actYear = data.find(y => y.is_current) || data.find(y => String(y.year) === clean5sActiveYear) || data[data.length - 1];
+                if (actYear) {
+                    clean5sActiveYear = String(actYear.year || clean5sActiveYear);
+                    clean5sAcademicConfig.year = clean5sActiveYear;
+                    if (actYear.term1_start) clean5sAcademicConfig.term1_start = actYear.term1_start;
+                    if (actYear.term1_end) clean5sAcademicConfig.term1_end = actYear.term1_end;
+                    if (actYear.term2_start) clean5sAcademicConfig.term2_start = actYear.term2_start;
+                    if (actYear.term2_end) clean5sAcademicConfig.term2_end = actYear.term2_end;
 
-                const today = new Date();
-                const yyyy = today.getFullYear();
-                const mm = String(today.getMonth() + 1).padStart(2, '0');
-                const dd = String(today.getDate()).padStart(2, '0');
-                const todayStr = `${yyyy}-${mm}-${dd}`;
+                    const today = new Date();
+                    const yyyy = today.getFullYear();
+                    const mm = String(today.getMonth() + 1).padStart(2, '0');
+                    const dd = String(today.getDate()).padStart(2, '0');
+                    const todayStr = `${yyyy}-${mm}-${dd}`;
 
-                let computedTerm = "1";
-                if (actYear.term2_start && actYear.term2_end && todayStr >= actYear.term2_start && todayStr <= actYear.term2_end) {
-                    computedTerm = "2";
+                    let computedTerm = "1";
+                    if (actYear.term2_start && actYear.term2_end && todayStr >= actYear.term2_start && todayStr <= actYear.term2_end) {
+                        computedTerm = "2";
+                    }
+
+                    // หากมีการระบุใน admin settings ให้ยึดค่าที่ admin กำหนดไว้
+                    if (localTerm) {
+                        computedTerm = localTerm;
+                    }
+
+                    clean5sActiveTerm = computedTerm;
+                    clean5sAcademicConfig.term = computedTerm;
+                    updateClean5sAcademicHeaderUI();
                 }
-
-                // หากมีการระบุใน admin settings ให้ยึดค่าที่ admin กำหนดไว้
-                if (localTerm) {
-                    computedTerm = localTerm;
-                }
-
-                clean5sActiveTerm = computedTerm;
-                updateClean5sAcademicHeaderUI();
             }
         } catch (err) {
             console.warn("Could not sync academic_years in clean5s:", err);
@@ -92,16 +123,79 @@ window.syncClean5sAcademicSettings = async function(db) {
     }
 };
 
+function getClean5sRecordTerm(dateStr) {
+    if (!dateStr) return { year: clean5sActiveYear, term: clean5sActiveTerm };
+
+    const dStr = String(dateStr).split('T')[0].trim();
+
+    // 1. ตรวจสอบกับรายการ academic_years ที่ซิงค์มา
+    if (clean5sAcademicYearsList && clean5sAcademicYearsList.length > 0) {
+        for (const y of clean5sAcademicYearsList) {
+            const yStr = String(y.year);
+            const t1s = y.term1_start;
+            const t1e = y.term1_end;
+            const t2s = y.term2_start;
+            const t2e = y.term2_end;
+
+            if (t1s && t1e && dStr >= t1s && dStr <= t1e) {
+                return { year: yStr, term: "1" };
+            }
+            if (t2s && t2e && dStr >= t2s && dStr <= t2e) {
+                return { year: yStr, term: "2" };
+            }
+            if (t1s && t2s && dStr >= t1s && dStr < t2s) {
+                return { year: yStr, term: "1" };
+            }
+        }
+    }
+
+    // 2. ใช้ clean5sAcademicConfig ของปีปัจจุบัน
+    const actYear = clean5sActiveYear;
+    const t1s = clean5sAcademicConfig.term1_start;
+    const t1e = clean5sAcademicConfig.term1_end;
+    const t2s = clean5sAcademicConfig.term2_start;
+    const t2e = clean5sAcademicConfig.term2_end;
+
+    if (t2s && dStr >= t2s && (!t2e || dStr <= t2e)) {
+        return { year: actYear, term: "2" };
+    }
+    if (t1s && t2s && dStr >= t1s && dStr < t2s) {
+        return { year: actYear, term: "1" };
+    }
+
+    // 3. ปฏิทินโรงเรียนมาตรฐานไทย (พ.ค. - ต.ค. = เทอม 1, พ.ย. - มี.ค. = เทอม 2)
+    const parts = dStr.split('-');
+    if (parts.length === 3) {
+        const yAD = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        const d = parseInt(parts[2], 10);
+        const yBE = String(yAD + 543);
+
+        if (m >= 5 && (m < 10 || (m === 10 && d <= 15))) {
+            return { year: yBE, term: "1" };
+        } else if (m === 10 && d > 15) {
+            return { year: yBE, term: "2" };
+        } else if (m >= 11) {
+            return { year: yBE, term: "2" };
+        } else if (m <= 4) {
+            return { year: String(yAD + 543 - 1), term: "2" };
+        }
+    }
+
+    return { year: clean5sActiveYear, term: clean5sActiveTerm };
+}
+
 let clean5sFlatpickrInstance = null;
 let clean5sEvaluatedDatesSet = new Set();
 
-async function fetchAllSupabaseRows(db, table, select = '*', orderCol = 'date') {
+async function fetchAllSupabaseRows(db, table, select = '*', orderCol = 'date', secondaryOrderCol = 'room_name') {
     let allRows = [];
     let from = 0;
     const pageSize = 1000;
     while (true) {
         let query = db.from(table).select(select).range(from, from + pageSize - 1);
         if (orderCol) query = query.order(orderCol, { ascending: true });
+        if (secondaryOrderCol) query = query.order(secondaryOrderCol, { ascending: true });
         const { data, error } = await query;
         if (error) throw error;
         if (!data || data.length === 0) break;
@@ -248,34 +342,7 @@ window.initClean5sView = async function() {
 };
 
 window.loadClean5sAvailableDates = async function() {
-    const db = getSupabase();
-    if (!db) return;
-
-    try {
-        const { data: dateRows, error } = await db.from('evaluations')
-            .select('eval_date')
-            .order('eval_date', { ascending: false });
-
-        clean5sEvaluatedDatesSet.clear();
-        if (dateRows && dateRows.length > 0) {
-            dateRows.forEach(row => {
-                if (row.eval_date) {
-                    const cleanD = String(row.eval_date).split('T')[0].trim();
-                    if (cleanD) clean5sEvaluatedDatesSet.add(cleanD);
-                }
-            });
-        }
-
-        updateClean5sDateDisplay(clean5sSelectedDate);
-        if (clean5sFlatpickrInstance) {
-            clean5sFlatpickrInstance.setDate(clean5sSelectedDate, false);
-            clean5sFlatpickrInstance.redraw();
-        }
-
-        await fetchClean5sDateDataAndRender(clean5sSelectedDate);
-    } catch (err) {
-        console.error("loadClean5sAvailableDates Error:", err);
-    }
+    await fetchClean5sDateDataAndRender(clean5sSelectedDate);
 };
 
 window.fetchClean5sDateDataAndRender = async function(targetDate) {
@@ -285,8 +352,22 @@ window.fetchClean5sDateDataAndRender = async function(targetDate) {
     try {
         const [dayRes, allEvals] = await Promise.all([
             db.from('evaluations').select('*').eq('eval_date', targetDate),
-            fetchAllSupabaseRows(db, 'evaluations', '*', 'eval_date')
+            fetchAllSupabaseRows(db, 'evaluations', '*', 'eval_date', 'room_name')
         ]);
+
+        // อัปเดตชุดวันที่มีการประเมินจาก allEvals โดยตรง (ไม่ติดลิมิต 1,000 แถว และไม่ต้อง Query แยก)
+        clean5sEvaluatedDatesSet.clear();
+        (allEvals || []).forEach(row => {
+            if (row.eval_date) {
+                const cleanD = String(row.eval_date).split('T')[0].trim();
+                if (cleanD) clean5sEvaluatedDatesSet.add(cleanD);
+            }
+        });
+
+        if (clean5sFlatpickrInstance) {
+            clean5sFlatpickrInstance.setDate(targetDate, false);
+            clean5sFlatpickrInstance.redraw();
+        }
 
         const dayEvals = dayRes.data || [];
 
@@ -362,12 +443,18 @@ function processClean5sEvaluationsReport(allEvals, targetDateStr) {
 
         const p = dStr.split('-');
         let mKey = "";
+        let termInfo = { year: clean5sActiveYear, term: clean5sActiveTerm };
         if (p.length === 3) {
             const dObj = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
             const mIndex = dObj.getMonth();
             const yBE = dObj.getFullYear() + 543;
             mKey = `${THAI_MONTHS_NAMES[mIndex]} ${yBE}`;
-            monthSet[mKey] = `${dObj.getFullYear()}-${String(mIndex + 1).padStart(2, '0')}`;
+            termInfo = getClean5sRecordTerm(dStr);
+            monthSet[mKey] = {
+                sortValue: `${dObj.getFullYear()}-${String(mIndex + 1).padStart(2, '0')}`,
+                year: termInfo.year,
+                term: termInfo.term
+            };
         }
 
         if (!dateMap[dStr]) {
@@ -456,9 +543,13 @@ function processClean5sEvaluationsReport(allEvals, targetDateStr) {
                 return (a.roomName || '').localeCompare(b.roomName || '', 'th');
             });
 
+            const termInfo = getClean5sRecordTerm(dStr);
             rawRecords.push({
                 dateStr: dStr,
                 monthKey: dateMap[dStr].monthKey,
+                year: termInfo.year,
+                term: termInfo.term,
+                termKey: `term_${termInfo.year}_${termInfo.term}`,
                 roomsData: roomsDataList
             });
 
@@ -470,7 +561,12 @@ function processClean5sEvaluationsReport(allEvals, targetDateStr) {
 
     const monthsFilterList = [];
     for (const key in monthSet) {
-        monthsFilterList.push({ text: key, value: monthSet[key] });
+        monthsFilterList.push({
+            text: key,
+            value: monthSet[key].sortValue,
+            year: monthSet[key].year,
+            term: monthSet[key].term
+        });
     }
     monthsFilterList.sort((a, b) => b.value.localeCompare(a.value));
 
@@ -487,16 +583,73 @@ function setupClean5sSummaryFilterOptions(monthsList) {
     const previousValue = filterSelect.value;
     filterSelect.innerHTML = "";
 
-    const optTerm = document.createElement("option");
-    optTerm.value = "all";
-    optTerm.innerText = "รวม" + (clean5sActiveAcademicTitle || "ภาคเรียนที่ 1 ปีการศึกษา 2569");
-    filterSelect.appendChild(optTerm);
+    const defaultYearKey = `year_${clean5sActiveYear}`;
 
+    // 1. รวมทั้งปีการศึกษาปัจจุบัน (อันแรกสุด)
+    const optAllYear = document.createElement("option");
+    optAllYear.value = defaultYearKey;
+    optAllYear.innerText = `รวมทั้งปีการศึกษา ${clean5sActiveYear}`;
+    filterSelect.appendChild(optAllYear);
+
+    // 2. ภาคเรียนที่ 2 ปีการศึกษาปัจจุบัน (ถ้าเทอมปัจจุบันเป็น 2 หรือมีข้อมูลเทอม 2)
+    const hasTerm2Data = String(clean5sActiveTerm) === "2" || (clean5sCachedRawRecords || []).some(r => String(r.year) === String(clean5sActiveYear) && String(r.term) === "2");
+    if (hasTerm2Data) {
+        const optTerm2 = document.createElement("option");
+        optTerm2.value = `term_${clean5sActiveYear}_2`;
+        optTerm2.innerText = `รวมภาคเรียนที่ 2 ปีการศึกษา ${clean5sActiveYear}`;
+        filterSelect.appendChild(optTerm2);
+    }
+
+    // 3. ภาคเรียนที่ 1 ปีการศึกษาปัจจุบัน (ถ้าเทอมปัจจุบันเป็น 1 หรือ 2 หรือมีข้อมูลเทอม 1)
+    const hasTerm1Data = String(clean5sActiveTerm) === "1" || String(clean5sActiveTerm) === "2" || (clean5sCachedRawRecords || []).some(r => String(r.year) === String(clean5sActiveYear) && String(r.term) === "1");
+    if (hasTerm1Data) {
+        const optTerm1 = document.createElement("option");
+        optTerm1.value = `term_${clean5sActiveYear}_1`;
+        optTerm1.innerText = `รวมภาคเรียนที่ 1 ปีการศึกษา ${clean5sActiveYear}`;
+        filterSelect.appendChild(optTerm1);
+    }
+
+    // 4. หาปีการศึกษาย้อนหลังทั้งหมดที่มีบันทึกในฐานข้อมูล (ย้อนหลังได้ทุกปี ไม่จำกัดจำนวน)
+    const allYearsInRecords = new Set();
+    (clean5sCachedRawRecords || []).forEach(r => {
+        if (r.year && String(r.year) !== String(clean5sActiveYear)) {
+            allYearsInRecords.add(String(r.year));
+        }
+    });
+
+    const pastYearsSorted = Array.from(allYearsInRecords).sort((a, b) => parseInt(b, 10) - parseInt(a, 10));
+    if (pastYearsSorted.length > 0) {
+        pastYearsSorted.forEach(pastYear => {
+            const optPastFull = document.createElement("option");
+            optPastFull.value = `year_${pastYear}`;
+            optPastFull.innerText = `รวมทั้งปีการศึกษา ${pastYear}`;
+            filterSelect.appendChild(optPastFull);
+
+            const hasPastT2 = (clean5sCachedRawRecords || []).some(r => String(r.year) === String(pastYear) && String(r.term) === "2");
+            if (hasPastT2) {
+                const optPastT2 = document.createElement("option");
+                optPastT2.value = `term_${pastYear}_2`;
+                optPastT2.innerText = `รวมภาคเรียนที่ 2 ปีการศึกษา ${pastYear}`;
+                filterSelect.appendChild(optPastT2);
+            }
+
+            const hasPastT1 = (clean5sCachedRawRecords || []).some(r => String(r.year) === String(pastYear) && String(r.term) === "1");
+            if (hasPastT1) {
+                const optPastT1 = document.createElement("option");
+                optPastT1.value = `term_${pastYear}_1`;
+                optPastT1.innerText = `รวมภาคเรียนที่ 1 ปีการศึกษา ${pastYear}`;
+                filterSelect.appendChild(optPastT1);
+            }
+        });
+    }
+
+    // 5. รายชื่อเดือนต่างๆ
     if (monthsList && monthsList.length > 0) {
         monthsList.forEach(m => {
             const optM = document.createElement("option");
             optM.value = m.text;
-            optM.innerText = "เดือน " + m.text;
+            const termBadge = m.term ? ` (เทอม ${m.term})` : '';
+            optM.innerText = `เดือน ${m.text}${termBadge}`;
             filterSelect.appendChild(optM);
         });
     }
@@ -504,13 +657,14 @@ function setupClean5sSummaryFilterOptions(monthsList) {
     if (previousValue && filterSelect.querySelector(`option[value="${previousValue}"]`)) {
         filterSelect.value = previousValue;
     } else {
-        filterSelect.value = "all";
+        filterSelect.value = defaultYearKey;
     }
 }
 
-window.calculateClean5sAccumulatedScores = function() {
+window.calculateClean5sAccumulatedScores = function(forScreenshot = false) {
     const filterSelect = document.getElementById("clean5s-summary-period-filter");
-    const filterMode = filterSelect ? filterSelect.value : "all";
+    const defaultYearKey = `year_${clean5sActiveYear}`;
+    const filterMode = (filterSelect && filterSelect.value) ? filterSelect.value : defaultYearKey;
 
     const summaryMap = {};
     const roomIncidentMap = {};
@@ -525,7 +679,30 @@ window.calculateClean5sAccumulatedScores = function() {
     const activeRecords = (clean5sCachedRawRecords && clean5sCachedRawRecords.length > 0) ? clean5sCachedRawRecords : (window.clean5sCachedRawRecords || []);
     if (activeRecords && activeRecords.length > 0) {
         activeRecords.forEach(record => {
-            if (filterMode !== "all" && record.monthKey !== filterMode) return;
+            // กรองตามช่วงคะแนน
+            if (filterMode.startsWith("term_")) {
+                const parts = filterMode.split('_'); // ['term', '2569', '2']
+                const targetYear = parts[1];
+                const targetTerm = parts[2];
+                if (String(record.year) !== String(targetYear) || String(record.term) !== String(targetTerm)) {
+                    return;
+                }
+            } else if (filterMode.startsWith("year_")) {
+                const targetYear = filterMode.replace("year_", "");
+                if (String(record.year) !== String(targetYear)) {
+                    return;
+                }
+            } else if (filterMode === "all") {
+                // สำหรับ backward compatibility
+                if (String(record.year) !== String(clean5sActiveYear) || String(record.term) !== String(clean5sActiveTerm)) {
+                    return;
+                }
+            } else {
+                // กรองรายเดือน (เช่น "ตุลาคม 2569")
+                if (record.monthKey !== filterMode) {
+                    return;
+                }
+            }
 
             if (record.roomsData && Array.isArray(record.roomsData)) {
                 record.roomsData.forEach(rData => {
@@ -576,14 +753,27 @@ window.calculateClean5sAccumulatedScores = function() {
         });
     });
 
-    scoredRoomsList.sort((a, b) => b.score - a.score);
+    // จัดอันดับเฉพาะห้องที่มีการตรวจจริง (totalDays > 0)
+    const evaluatedRooms = scoredRoomsList.filter(r => (r.days && r.days.totalDays > 0));
+    const unEvaluatedRooms = scoredRoomsList.filter(r => !(r.days && r.days.totalDays > 0));
+
+    evaluatedRooms.sort((a, b) => b.score - a.score);
 
     let currentRank = 1;
-    for (let i = 0; i < scoredRoomsList.length; i++) {
-        if (i > 0 && scoredRoomsList[i].score < scoredRoomsList[i - 1].score) {
+    for (let i = 0; i < evaluatedRooms.length; i++) {
+        if (i > 0 && evaluatedRooms[i].score < evaluatedRooms[i - 1].score) {
             currentRank = i + 1;
         }
-        scoredRoomsList[i].rank = currentRank;
+        evaluatedRooms[i].rank = currentRank;
+    }
+
+    unEvaluatedRooms.forEach(r => {
+        r.rank = "-";
+    });
+
+    // หากเรียกสำหรับแค็ปหน้าจอ ให้คืนค่าเฉพาะ Array คะแนน โดยไม่ต้องวาดหน้าจอหลักใหม่
+    if (forScreenshot) {
+        return scoredRoomsList;
     }
 
     const mainContainer = document.getElementById("clean5s-unified-summary-container");
@@ -614,10 +804,15 @@ window.calculateClean5sAccumulatedScores = function() {
         if (runPercent > 100) runPercent = 100;
 
         let badgeRankText = "";
-        if (currentRankNum === 1) badgeRankText = "🥇";
-        else if (currentRankNum === 2) badgeRankText = "🥈";
-        else if (currentRankNum === 3) badgeRankText = "🥉";
-        else {
+        if (!currentDaysObj || currentDaysObj.totalDays === 0) {
+            badgeRankText = `<span class="other-rank-circle">-</span>`;
+        } else if (currentRankNum === 1) {
+            badgeRankText = "🥇";
+        } else if (currentRankNum === 2) {
+            badgeRankText = "🥈";
+        } else if (currentRankNum === 3) {
+            badgeRankText = "🥉";
+        } else {
             badgeRankText = `<span class="other-rank-circle">${currentRankNum}</span>`;
         }
 
@@ -705,29 +900,29 @@ window.renderClean5sClassroomForm = function(rooms) {
             <div class="clean5s-section-title clean5s-title-area1">ความสะอาดห้องเรียน</div>
             <div class="clean5s-score-group">
                 <input type="radio" name="clean5s_r_clean_${room}" id="clean5s_rc_5_${room}" value="5" checked>
-                <label class="clean5s-score-btn btn-score-high" for="clean5s_rc_5_${room}">ดี (5)</label>
+                <label class="clean5s-score-btn btn-score-high" for="clean5s_rc_5_${room}">ดี</label>
                 <input type="radio" name="clean5s_r_clean_${room}" id="clean5s_rc_3_${room}" value="3">
-                <label class="clean5s-score-btn btn-score-med" for="clean5s_rc_3_${room}">พอใช้ (3)</label>
+                <label class="clean5s-score-btn btn-score-med" for="clean5s_rc_3_${room}">พอใช้</label>
                 <input type="radio" name="clean5s_r_clean_${room}" id="clean5s_rc_0_${room}" value="0">
-                <label class="clean5s-score-btn btn-score-low" for="clean5s_rc_0_${room}">ปรับปรุง (0)</label>
+                <label class="clean5s-score-btn btn-score-low" for="clean5s_rc_0_${room}">ปรับปรุง</label>
             </div>
             
             <div class="clean5s-switch-grid">
                 <div>
                     <input type="checkbox" id="clean5s_sw_fan_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_fan_${room}">💡 ไม่ปิดไฟ/พัดลม (-2)</label>
+                    <label class="clean5s-switch-btn" for="clean5s_sw_fan_${room}">💡 ไม่ปิดไฟ/พัดลม</label>
                 </div>
                 <div>
                     <input type="checkbox" id="clean5s_sw_chr_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_chr_${room}">🪑 ไม่เก็บเก้าอี้ (-1)</label>
+                    <label class="clean5s-switch-btn" for="clean5s_sw_chr_${room}">🪑 ไม่เก็บเก้าอี้</label>
                 </div>
                 <div>
                     <input type="checkbox" id="clean5s_sw_brd_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_brd_${room}">📋 ไม่ลบกระดาน (-1)</label>
+                    <label class="clean5s-switch-btn" for="clean5s_sw_brd_${room}">📋 ไม่ลบกระดาน</label>
                 </div>
                 <div>
                     <input type="checkbox" id="clean5s_sw_tsh_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_tsh_${room}">🗑️ ไม่เทขยะ (-1)</label>
+                    <label class="clean5s-switch-btn" for="clean5s_sw_tsh_${room}">🗑️ ไม่เทขยะ</label>
                 </div>
             </div>
             
@@ -778,25 +973,25 @@ window.renderClean5sServiceForm = function(rooms) {
             <div class="clean5s-section-title clean5s-title-area2">ความสะอาดเขตบริการ</div>
             <div class="clean5s-score-group">
                 <input type="radio" name="clean5s_a_clean_${room}" id="clean5s_ac_5_${room}" value="5" checked>
-                <label class="clean5s-score-btn btn-score-high" for="clean5s_ac_5_${room}">ดี (5)</label>
+                <label class="clean5s-score-btn btn-score-high" for="clean5s_ac_5_${room}">ดี</label>
                 <input type="radio" name="clean5s_a_clean_${room}" id="clean5s_ac_3_${room}" value="3">
-                <label class="clean5s-score-btn btn-score-med" for="clean5s_ac_3_${room}">พอใช้ (3)</label>
+                <label class="clean5s-score-btn btn-score-med" for="clean5s_ac_3_${room}">พอใช้</label>
                 <input type="radio" name="clean5s_a_clean_${room}" id="clean5s_ac_0_${room}" value="0">
-                <label class="clean5s-score-btn btn-score-low" for="clean5s_ac_0_${room}">ปรับปรุง (0)</label>
+                <label class="clean5s-score-btn btn-score-low" for="clean5s_ac_0_${room}">ปรับปรุง</label>
             </div>
             
             <div class="clean5s-switch-grid">
                 <div style="grid-column: span 2;">
                     <input type="checkbox" id="clean5s_sw_tls_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_tls_${room}">🧹 ไม่เก็บอุปกรณ์ (-2)</label>
+                    <label class="clean5s-switch-btn" for="clean5s_sw_tls_${room}">🧹 ไม่เก็บอุปกรณ์</label>
                 </div>
                 <div>
                     <input type="checkbox" id="clean5s_sw_leaf_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_leaf_${room}">🍂 ไม่กวาดใบไม้ (-1)</label>
+                    <label class="clean5s-switch-btn" for="clean5s_sw_leaf_${room}">🍂 ไม่กวาดใบไม้</label>
                 </div>
                 <div>
                     <input type="checkbox" id="clean5s_sw_garb_${room}">
-                    <label class="clean5s-switch-btn" for="clean5s_sw_garb_${room}">🗑️ ไม่เก็บขยะ (-1)</label>
+                    <label class="clean5s-switch-btn" for="clean5s_sw_garb_${room}">🗑️ ไม่เก็บขยะ</label>
                 </div>
             </div>
             
@@ -1042,7 +1237,21 @@ window.handleClean5sFabClick = function() {
     }
 };
 
-window.saveClean5sData = async function(type) {
+window.saveClean5sData = function(type) {
+    if (typeof window.requireTeacherPin === "function" && (!window.SBWK_SESSION || !window.SBWK_SESSION.isLoggedIn())) {
+        window.requireTeacherPin({
+            roleRequired: "ANY",
+            title: "ยืนยันสิทธิ์บันทึกคะแนน 5ส.",
+            subtitle: "กรุณากรอกรหัส PIN คุณครูเพื่อบันทึกผลการประเมิน"
+        }, () => {
+            window._executeSaveClean5sData(type);
+        });
+        return;
+    }
+    window._executeSaveClean5sData(type);
+};
+
+window._executeSaveClean5sData = async function(type) {
     const db = getSupabase();
     if (!db) {
         showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้", "error");
@@ -1201,7 +1410,7 @@ window.generateClean5sScreenshot = function(type) {
         `;
         secretBox.appendChild(banner);
 
-        const scoredList = calculateClean5sAccumulatedScores();
+        const scoredList = calculateClean5sAccumulatedScores(true);
         let maxScore = 1;
         scoredList.forEach(x => { if (x.score > maxScore) maxScore = x.score; });
 
@@ -1213,13 +1422,16 @@ window.generateClean5sScreenshot = function(type) {
             const currentScore = currentRoomObj ? currentRoomObj.score : 0;
             const currentRankNum = currentRoomObj ? currentRoomObj.rank : "-";
             const currentStatObj = currentRoomObj ? currentRoomObj.stat : { fan: 0, brd: 0, tsh: 0, chr: 0, tls: 0, leaf: 0, garb: 0 };
+            const currentDaysObj = currentRoomObj ? currentRoomObj.days : { classDays: 0, servDays: 0, totalDays: 0 };
 
             let runPercent = Math.floor((currentScore / maxScore) * 100);
             if (runPercent < 0) runPercent = 0;
             if (runPercent > 100) runPercent = 100;
 
             let badgeRankText = "";
-            if (currentRankNum === 1) badgeRankText = "🥇";
+            if (!currentDaysObj || currentDaysObj.totalDays === 0) {
+                badgeRankText = `<span class="other-rank-circle">-</span>`;
+            } else if (currentRankNum === 1) badgeRankText = "🥇";
             else if (currentRankNum === 2) badgeRankText = "🥈";
             else if (currentRankNum === 3) badgeRankText = "🥉";
             else {

@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>รายการติดตาม นร (กลุ่มเสี่ยง) - โรงเรียนซับบอนวิทยาคม</title>
+    
+    <!-- Preconnect for performance -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com">
+    <link rel="preconnect" href="https://cdn.jsdelivr.net">
+    
+    <!-- Google Fonts (Outfit & Sarabun) -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700;800&family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    
+    <!-- FontAwesome 6 -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- Flatpickr CSS -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
+    
+    <!-- Main Style Sheet -->
+    <link rel="stylesheet" href="styles.css?v=sbwk_clean">
+    
+    <style>
+        body {
+            background: var(--bg-main, #f8fafc);
+            font-family: 'Sarabun', sans-serif;
+            margin: 0;
+            padding: 0;
+            color: var(--text-main, #1e293b);
+        }
+
+        .at-risk-main-wrapper {
+            max-width: 900px;
+            margin: 80px auto 30px auto;
+            padding: 0 16px 120px 16px;
+        }
+
+        /* 2 แถบ ขาดเรียน / มาสาย */
+        .at-risk-tabs-bar {
+            display: flex;
+            background: #f1f5f9;
+            padding: 5px;
+            border-radius: 16px;
+            margin-bottom: 16px;
+            border: 1px solid #e2e8f0;
+            gap: 6px;
+            box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.04);
+        }
+
+        .at-risk-tab-btn {
+            flex: 1;
+            border: none;
+            background: transparent;
+            padding: 10px 14px;
+            border-radius: 12px;
+            font-weight: 700;
+            font-size: 14px;
+            color: #64748b;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        .at-risk-tab-btn:hover {
+            color: #1e293b;
+            background: rgba(255, 255, 255, 0.5);
+        }
+
+        .at-risk-tab-btn.active#tab-btn-absent {
+            background: #ffffff;
+            color: #b91c1c;
+            box-shadow: 0 4px 12px rgba(239, 68, 68, 0.12), 0 1px 3px rgba(0, 0, 0, 0.05);
+        }
+
+        .at-risk-tab-btn.active#tab-btn-late {
+            background: #ffffff;
+            color: #b45309;
+            box-shadow: 0 4px 12px rgba(245, 158, 11, 0.12), 0 1px 3px rgba(0, 0, 0, 0.05);
+        }
+
+        .at-risk-tab-badge {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 12px;
+            transition: all 0.2s ease;
+        }
+
+        #tab-btn-absent .at-risk-tab-badge {
+            background: #fee2e2;
+            color: #b91c1c;
+        }
+
+        #tab-btn-late .at-risk-tab-badge {
+            background: #fef3c7;
+            color: #b45309;
+        }
+
+        .at-risk-tab-btn.active#tab-btn-absent .at-risk-tab-badge {
+            background: #ef4444;
+            color: #ffffff;
+        }
+
+        .at-risk-tab-btn.active#tab-btn-late .at-risk-tab-badge {
+            background: #f59e0b;
+            color: #ffffff;
+        }
+
+        .at-risk-pill-btn {
+            flex: 1 1 0px !important;
+            min-width: 90px !important;
+        }
+
+        @media (max-width: 640px) {
+            .at-risk-main-wrapper {
+                margin-top: 72px !important;
+                padding: 0 10px 120px 10px !important;
+            }
+            .at-risk-tab-btn {
+                padding: 8px 6px;
+                font-size: 13px;
+                gap: 6px;
+            }
+            .at-risk-tab-badge {
+                font-size: 10px;
+                padding: 1px 6px;
+            }
+        }
+
+        /* Auto scroll and responsive for mac-dock */
+        .mac-dock {
+            overflow-x: auto;
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+            max-width: 95vw;
+        }
+        .mac-dock::-webkit-scrollbar {
+            display: none;
+        }
+        @media (max-width: 768px) {
+            .mac-dock {
+                justify-content: flex-start !important;
+            }
+        }
+        @media print {
+            .mac-dock, #dock-popup-student-affairs, .sidebar-backdrop, .app-header {
+                display: none !important;
+            }
+        }
+
+        /* Toast Container */
+        .toast-container {
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            z-index: 10005;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            pointer-events: none;
+        }
+
+        .toast {
+            background: white;
+            color: #1e293b;
+            padding: 12px 20px;
+            border-radius: 14px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 14px;
+            font-weight: 600;
+            border-left: 5px solid #10b981;
+            pointer-events: auto;
+            animation: toastIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        .toast.error {
+            border-left-color: #ef4444;
+        }
+        .toast.warning {
+            border-left-color: #f59e0b;
+        }
+        .toast.info {
+            border-left-color: #3b82f6;
+        }
+
+        @keyframes toastIn {
+            from { transform: translateY(20px); opacity: 0; }
+            to { transform: translateY(0); opacity: 1; }
+        }
+
+        /* App Loader Overlay */
+        #app-loader {
+            position: fixed;
+            inset: 0;
+            background: rgba(255, 255, 255, 0.75);
+            backdrop-filter: blur(4px);
+            z-index: 10002;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        /* Print Specific Styling */
+        @media print {
+            #toast-container, .app-header, .at-risk-main-wrapper, .modal-overlay, #app-loader {
+                display: none !important;
+            }
+            html, body {
+                margin: 0 !important;
+                padding: 0 !important;
+                background: white !important;
+                height: auto !important;
+                overflow: visible !important;
+            }
+            .print-only-wrapper, .print-only-wrapper * {
+                visibility: visible;
+            }
+            .print-only-wrapper {
+                position: relative !important;
+                width: 100% !important;
+                box-sizing: border-box !important;
+                margin: 0 !important;
+                padding: 0.5cm 0.8cm !important;
+                background: white !important;
+            }
+            .print-only-wrapper table {
+                page-break-inside: auto;
+                width: 100% !important;
+            }
+            .print-only-wrapper tr {
+                page-break-inside: avoid;
+                page-break-after: auto;
+            }
+            .print-only-wrapper thead {
+                display: table-header-group;
+            }
+            .print-only-wrapper tfoot {
+                display: table-footer-group;
+            }
+            @page {
+                size: A4 portrait;
+                margin: 0.8cm 1cm;
+            }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- App Header (เหมือนหน้าแรกทุกประการ) -->
+    <header class="app-header">
+        <div class="header-left">
+            <button onclick="window.location.href='index.html'" style="background: none; border: none; font-size: 18px; color: var(--color-absent, #ef4444); cursor: pointer; padding: 0 6px 0 0; display: flex; align-items: center; transition: transform 0.2s;" onmouseover="this.style.transform='scale(1.15)'" onmouseout="this.style.transform='scale(1)'" title="กลับหน้าหลัก">
+                <i class="fa-solid fa-arrow-left"></i>
+            </button>
+            <a href="index.html" class="header-logo" title="กลับหน้าหลัก" style="text-decoration: none;">
+                <img src="logo.png" alt="Logo">
+            </a>
+            <div class="header-titles">
+                <span class="header-title" id="header-school-name">โรงเรียนซับบอนวิทยาคม</span>
+                <span class="header-divider">/</span>
+                <span class="header-subtitle" id="header-page-title">รายการติดตาม นร</span>
+            </div>
+        </div>
+        
+        <!-- User Session Banner inside header -->
+        <div id="user-session-banner" class="header-session">
+            <span id="session-logged-out" style="display: flex; align-items: center;">
+                <i class="fa-solid fa-user-circle" style="color: var(--text-muted); margin-right: 4px; font-size: 16px;"></i> 
+                <button onclick="requestLogin()" style="background: none; border: none; color: var(--color-primary, #4f46e5); cursor: pointer; font-size: inherit; font-weight: bold; text-decoration: underline; padding: 0;">เข้าสู่ระบบ</button>
+            </span>
+            <span id="session-logged-in" style="display: none; align-items: center;">
+                <i class="fa-solid fa-user-circle" style="color: var(--color-primary, #4f46e5); margin-right: 4px; font-size: 16px;"></i> 
+                <span style="color: var(--text-main); font-weight: 500; margin-right: 8px;" id="user-session-name"></span>
+                <button onclick="logout()" style="background: none; border: none; color: #ef4444; cursor: pointer; font-size: inherit; text-decoration: underline; padding: 0;">ออกจากระบบ</button>
+            </span>
+        </div>
+    </header>
+
+    <!-- 2. Main Content Wrapper -->
+    <main class="at-risk-main-wrapper">
+        <!-- Title & Back Button Row (เหมือนหน้าแรก) -->
+        <div class="view-header" style="margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+            <div style="display: flex; align-items: center; gap: 12px;">
+                <button onclick="window.location.href='index.html'" class="btn-back-to-home" style="background: transparent; border: none; font-size: 20px; color: var(--color-absent, #ef4444); cursor: pointer; transition: 0.2s;" onmouseover="this.style.transform='scale(1.1)'" onmouseout="this.style.transform='scale(1)'" title="กลับหน้าหลัก">
+                    <i class="fa-solid fa-arrow-left"></i>
+                </button>
+                <h1 style="margin: 0; font-size: 1.5rem; font-weight: 700; color: var(--text-main, #1e293b);">รายการติดตาม นร</h1>
+            </div>
+            <!-- ปุ่มรายงานคนมาสายและขาดเรียน (ส่วนหัว) -->
+            <button id="btn-open-report-header" class="btn" onclick="openAtRiskReportModal()" style="height: 38px; padding: 0 16px; border-radius: 20px; background: linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%); color: #fff; border: none; font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; gap: 7px; box-shadow: 0 3px 10px rgba(79, 70, 229, 0.25); cursor: pointer; transition: all 0.2s; white-space: nowrap;" onmouseover="this.style.transform='translateY(-1px)';" onmouseout="this.style.transform='none';" title="พิมพ์รายงานสรุปคนมาสายและคนขาดเรียน">
+                <i class="fa-solid fa-file-invoice"></i> <span>พิมพ์รายงาน</span>
+            </button>
+        </div>
+
+        <!-- 2 แถบ ขาดเรียน / มาสาย -->
+        <div class="at-risk-tabs-bar">
+            <button class="at-risk-tab-btn active" id="tab-btn-absent" onclick="switchAtRiskTab('absent')">
+                <i class="fa-solid fa-user-slash"></i>
+                <span>ขาดเรียน (ป.ค. 9)</span>
+                <span class="at-risk-tab-badge" id="badge-tab-absent">0</span>
+            </button>
+            <button class="at-risk-tab-btn" id="tab-btn-late" onclick="switchAtRiskTab('late')">
+                <i class="fa-solid fa-clock"></i>
+                <span>มาสาย (ป.ค. 8)</span>
+                <span class="at-risk-tab-badge" id="badge-tab-late">0</span>
+            </button>
+        </div>
+
+        <!-- แถบเครื่องมือควบคุม (Header Controls 1-Row Equal Width Soft-Green Bar) -->
+        <div style="display: flex; flex-direction: row; flex-wrap: nowrap; gap: 6px; align-items: center; justify-content: space-between; width: 100%; margin-bottom: 16px;">
+            <select id="at-risk-room-filter" class="form-control" onchange="renderAtRiskStudents();" style="height: 38px; padding: 0 8px; border-radius: 20px; font-size: 12.5px; border: 1px solid #cbd5e1; background-color: #fff; cursor: pointer; flex: 1; min-width: 0; text-align: center; font-weight: 600; color: #1e293b;">
+                <option value="ALL">ทุกห้อง</option>
+            </select>
+            <select id="at-risk-filter" class="form-control" onchange="renderAtRiskStudents();" style="height: 38px; padding: 0 8px; border-radius: 20px; font-size: 12.5px; border: 1px solid #cbd5e1; background-color: #fff; cursor: pointer; flex: 1; min-width: 0; text-align: center; font-weight: 600; color: #1e293b;">
+                <option value="active" selected>ค้างติดตาม</option>
+                <option value="all">ทั้งหมด</option>
+                <option value="exempted">ผ่อนผัน</option>
+            </select>
+            <button class="btn" id="btn-open-exemption" onclick="openExemptionModal()" style="height: 38px; padding: 0 8px; border-radius: 20px; background: #d1fae5; color: #047857; border: 1px solid #6ee7b7; font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 5px; box-shadow: 0 2px 6px rgba(16, 185, 129, 0.15); cursor: pointer; flex: 1; min-width: 0; white-space: nowrap; transition: all 0.2s;" onmouseover="this.style.background='#a7f3d0';" onmouseout="this.style.background='#d1fae5';">
+                <i class="fa-solid fa-user-shield"></i> + ผ่อนผัน
+            </button>
+            <button class="btn" id="btn-open-report-bar" onclick="openAtRiskReportModal()" style="height: 38px; padding: 0 8px; border-radius: 20px; background: #e0e7ff; color: #3730a3; border: 1px solid #a5b4fc; font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 5px; box-shadow: 0 2px 6px rgba(99, 102, 241, 0.15); cursor: pointer; flex: 1; min-width: 0; white-space: nowrap; transition: all 0.2s;" onmouseover="this.style.background='#c7d2fe';" onmouseout="this.style.background='#e0e7ff';" title="พิมพ์รายงานคนมาสายและขาดเรียน">
+                <i class="fa-solid fa-file-invoice"></i> รายงาน
+            </button>
+        </div>
+
+        <!-- Student Cards Container -->
+        <div id="at-risk-container" style="display: flex; flex-direction: column; gap: 12px;">
+            <div style="grid-column: 1 / -1; text-align: center; padding: 50px 20px; background: white; border-radius: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.04);">
+                <div class="empty-state" style="color: var(--text-muted);">
+                    <i class="fa-solid fa-spinner fa-spin" style="font-size: 32px; margin-bottom: 12px; color: #ef4444;"></i>
+                    <p style="margin: 0; font-weight: 600;">กำลังประมวลผลข้อมูลนักเรียนที่ต้องติดตาม...</p>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Sidebar Backdrop for Mobile/Desktop popup menu -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop" onclick="document.getElementById('dock-popup-student-affairs').style.display='none'; this.style.display='none';"></div>
+
+    <!-- macOS Style Floating Dock (Liquid Glass - เหมือนหน้าแรก) -->
+    <div class="mac-dock">
+        <!-- Back Button -->
+        <button class="dock-item" id="shortcut-back" title="ย้อนกลับ" onclick="window.location.href='index.html';" style="color: var(--color-danger, #ef4444);">
+            <i class="fa-solid fa-arrow-left"></i>
+            <span class="dock-tooltip">ย้อนกลับ</span>
+            <span class="active-dot"></span>
+        </button>
+        <div class="dock-separator" id="mobile-back-separator"></div>
+        
+        <!-- Start Menu / Logo Button -->
+        <button id="start-menu-btn" class="dock-item start-dock-btn" title="หน้าแรก" onclick="window.location.href='index.html';">
+            <img src="logo.png" alt="Logo">
+            <span class="start-btn-text">หน้าแรก</span>
+            <span class="active-dot"></span>
+        </button>
+        
+        <div class="dock-separator"></div>
+        
+        <!-- Shortcuts -->
+        <button class="dock-item" id="shortcut-home" title="หน้าแรก" onclick="window.location.href='index.html';">
+            <i class="fa-solid fa-house"></i>
+            <span class="dock-tooltip">หน้าแรก</span>
+            <span class="active-dot"></span>
+        </button>
+        <button class="dock-item" id="shortcut-stats" title="สถิติเข้าเรียน" onclick="window.location.href='index.html?view=stats';">
+            <i class="fa-solid fa-chart-simple"></i>
+            <span class="dock-tooltip">สถิติ</span>
+            <span class="active-dot"></span>
+        </button>
+        <button class="dock-item active" id="shortcut-at-risk" title="ติดตามนักเรียน">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            <span class="dock-tooltip">ติดตามเด็ก</span>
+            <span class="active-dot"></span>
+        </button>
+        <button class="dock-item" id="shortcut-student-affairs" title="งานกิจการนักเรียน" onclick="event.stopPropagation(); const popup = document.getElementById('dock-popup-student-affairs'); popup.style.display = popup.style.display === 'none' ? 'block' : 'none'; document.getElementById('sidebar-backdrop').style.display = popup.style.display === 'block' ? 'block' : 'none';">
+            <i class="fa-solid fa-shield-halved"></i>
+            <span class="dock-tooltip">กิจการ นร.</span>
+        </button>
+        <button class="dock-item" id="shortcut-admin" title="ผู้ดูแลระบบ (Admin)" onclick="if(typeof triggerAdminFlow==='function') triggerAdminFlow(event);">
+            <i class="fa-solid fa-lock"></i>
+            <span class="dock-tooltip">แอดมิน</span>
+        </button>
+    </div>
+    
+    <!-- Dock Popup for Student Affairs (เหมือนหน้าแรก) -->
+    <div id="dock-popup-student-affairs" style="position: fixed; bottom: 95px; left: 50%; transform: translateX(-50%); width: 320px; background: linear-gradient(135deg, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.8) 100%); backdrop-filter: blur(25px); border: 1px solid rgba(255, 255, 255, 0.8); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.1); border-radius: 20px; display: none; padding: 15px; z-index: 1100;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+            <h3 style="margin: 0; font-size: 15px; color: var(--text-main); font-weight: 600;"><i class="fa-solid fa-shield-halved" style="color: var(--color-primary); margin-right: 6px;"></i> งานกิจการนักเรียน</h3>
+            <button onclick="document.getElementById('dock-popup-student-affairs').style.display='none'; document.getElementById('sidebar-backdrop').style.display='none';" style="background: none; border: none; color: #475569; font-size: 18px; cursor: pointer; padding: 0;"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 8px; max-height: calc(70vh - 60px); overflow-y: auto; padding-right: 4px;">
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.open('students.html?tab=roster', '_blank');">
+                <i class="fa-solid fa-address-book" style="font-size: 18px; width: 24px; text-align: center; color: #4f46e5;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">ทะเบียน นร.</span>
+            </div>
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.location.href='misconduct.html';">
+                <i class="fa-solid fa-clipboard-user" style="font-size: 18px; width: 24px; text-align: center; color: #f59e0b;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">บันทึกพฤติกรรม</span>
+            </div>
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.location.href='pk11.html';">
+                <i class="fa-solid fa-door-open" style="font-size: 18px; width: 24px; text-align: center; color: #10b981;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">ขออนุญาตออกนอก</span>
+            </div>
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.location.href='clean5s.html';">
+                <i class="fa-solid fa-clipboard-check" style="font-size: 18px; width: 24px; text-align: center; color: #06b6d4;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">ประเมินความสะอาด (5ส.)</span>
+            </div>
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.location.href='haircut.html';">
+                <i class="fa-solid fa-scissors" style="font-size: 18px; width: 24px; text-align: center; color: #8b5cf6;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">ตรวจทรงผม</span>
+            </div>
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.location.href='mental.html?tab=eval';">
+                <i class="fa-solid fa-brain" style="font-size: 18px; width: 24px; text-align: center; color: #6366f1;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">ประเมินสุขภาพจิต</span>
+            </div>
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.location.href='mental.html?tab=report';">
+                <i class="fa-solid fa-chart-pie" style="font-size: 18px; width: 24px; text-align: center; color: #3b82f6;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">รายงานผลการประเมิน</span>
+            </div>
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.location.href='canteen.html';">
+                <i class="fa-solid fa-utensils" style="font-size: 18px; width: 24px; text-align: center; color: #ea580c;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">รีวิวโรงอาหาร</span>
+            </div>
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.location.href='mental.html?action=search';">
+                <i class="fa-solid fa-id-card" style="font-size: 18px; width: 24px; text-align: center; color: #6366f1;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">ค้นหา นร.</span>
+            </div>
+            <div class="menu-item" style="cursor: pointer; font-size: 14px; padding: 10px 14px; margin-bottom: 2px;" onclick="window.location.href='mental.html?action=cert';">
+                <i class="fa-solid fa-award" style="font-size: 18px; width: 24px; text-align: center; color: #d97706;"></i>
+                <span style="font-weight: 500; color: var(--text-main);">เกียรติบัตร</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODALS ==================== -->
+
+    <!-- Modal 1: คีย์บอร์ดกดรหัส PIN 4 หลัก (Authentication) -->
+    <div id="modal-pin" class="modal-overlay" style="z-index: 2000;">
+        <div class="pin-pad-container">
+            <h2 id="pin-modal-title">กรอกรหัสผ่าน PIN 4 หลัก</h2>
+            <p id="pin-modal-subtitle">เพื่อยืนยันตัวตนครูผู้บันทึกข้อมูล</p>
+            
+            <div class="pin-display">
+                <div class="pin-dot"></div>
+                <div class="pin-dot"></div>
+                <div class="pin-dot"></div>
+                <div class="pin-dot"></div>
+            </div>
+            
+            <p id="pin-error-message" class="error-text"></p>
+            
+            <div class="pin-keypad">
+                <button class="key-btn" data-key="1">1</button>
+                <button class="key-btn" data-key="2">2</button>
+                <button class="key-btn" data-key="3">3</button>
+                <button class="key-btn" data-key="4">4</button>
+                <button class="key-btn" data-key="5">5</button>
+                <button class="key-btn" data-key="6">6</button>
+                <button class="key-btn" data-key="7">7</button>
+                <button class="key-btn" data-key="8">8</button>
+                <button class="key-btn" data-key="9">9</button>
+                <button class="key-btn clear" data-key="clear"><i class="fa-solid fa-delete-left"></i></button>
+                <button class="key-btn" data-key="0">0</button>
+                <button class="key-btn cancel" data-key="cancel"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div style="margin-top: 25px; border-top: 1px solid #eee; padding-top: 20px; text-align: center;">
+                <p style="font-size: 0.85em; color: var(--color-text-light); margin-bottom: 10px;">คุณครูที่ยังไม่มีรหัส PIN</p>
+                <button class="btn btn-secondary" onclick="openRegisterModal()" style="width: 100%; justify-content: center; background: #f8fafc; color: var(--color-primary); border: 1px solid #e2e8f0;">
+                    <i class="fa-solid fa-user-plus"></i> ลงทะเบียนครู
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 2: ลงทะเบียนครูผู้ใช้งาน -->
+    <div id="modal-register" class="modal-overlay" style="z-index: 3000;">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h2>ลงทะเบียนครูและผู้ใช้งานระบบ</h2>
+                <button class="modal-close-btn close-modal-trigger"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label for="reg-teacher-select">เลือกรายชื่อครู</label>
+                    <select id="reg-teacher-select" class="form-control">
+                        <option value="">-- กรุณาเลือก --</option>
+                    </select>
+                </div>
+                
+                <div class="form-group hidden" id="reg-new-teacher-wrapper" style="display: none;">
+                    <label for="reg-new-teacher-name">ชื่อ-นามสกุล ครูท่านใหม่</label>
+                    <input type="text" id="reg-new-teacher-name" class="form-control" placeholder="ระบุ ชื่อ และ นามสกุล">
+                </div>
+
+                <div class="form-group">
+                    <label for="reg-teacher-pin">ตั้งรหัส PIN 4 หลัก</label>
+                    <input type="text" id="reg-teacher-pin" class="form-control" placeholder="ตัวเลข 4 หลัก เช่น 1234" maxlength="4" pattern="[0-9]{4}">
+                </div>
+
+                <div class="form-actions">
+                    <button class="btn btn-secondary close-modal-trigger">ยกเลิก</button>
+                    <button class="btn btn-primary" id="btn-submit-registration">บันทึกการลงทะเบียน</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 3: สำหรับจัดการเอกสารนักเรียนกลุ่มเสี่ยง (เลือกครู & พรีวิว) -->
+    <div id="modal-at-risk-action" class="modal-overlay" style="z-index: 9995;">
+        <div class="modal-box" style="max-width: 450px; padding: 25px;">
+            <div class="modal-header">
+                <h2 id="at-risk-action-title">จัดการเอกสาร</h2>
+                <button class="modal-close-btn close-modal-trigger" onclick="closeAtRiskActionModal()"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="modal-body">
+                <div style="margin-bottom: 20px; color: var(--text-muted); font-size: 14px;" id="at-risk-action-subtitle">
+                    ระบุรายชื่อครูที่รับผิดชอบเพื่อพิมพ์ลงในเอกสาร
+                </div>
+                
+                <div class="form-group" style="margin-bottom: 15px;" id="group-action-date">
+                    <label style="font-weight: 500; display: flex; align-items: center; gap: 6px;">
+                        <i class="fa-solid fa-calendar-day" style="color: var(--primary);"></i> วันที่ออกหนังสือ
+                    </label>
+                    <input type="date" id="action-doc-date" class="form-control" style="width: 100%;">
+                </div>
+                
+                <div class="form-group" style="margin-bottom: 15px;" id="group-action-hr">
+                    <label>ครูที่ปรึกษา</label>
+                    <div style="display: flex; gap: 10px;">
+                        <select id="action-hr-select" class="form-control" style="flex: 1;" onchange="handleTeacherSelectChange('hr')">
+                            <!-- options generated by JS -->
+                        </select>
+                        <button class="btn btn-outline" onclick="openTeacherSignature('hr')" style="padding: 0 15px;">
+                            <i class="fa-solid fa-pen-nib"></i> เซ็น
+                        </button>
+                    </div>
+                    <div id="hr-signature-preview-container" style="display: none; margin-top: 10px; border: 1px dashed #ccc; padding: 10px; border-radius: 8px; text-align: center; position: relative;">
+                        <img id="hr-signature-preview" src="" style="max-height: 60px;" alt="ลายเซ็นครูที่ปรึกษา">
+                        <button class="btn btn-sm btn-danger" onclick="clearTeacherSignature('hr')" style="position: absolute; top: -10px; right: -10px; border-radius: 50%; width: 25px; height: 25px; padding: 0;">
+                            <i class="fa-solid fa-times"></i>
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="form-group" style="margin-bottom: 15px;" id="group-action-sa">
+                    <label>หัวหน้ากิจการนักเรียน</label>
+                    <div style="display: flex; gap: 10px;">
+                        <select id="action-sa-select" class="form-control" style="flex: 1;" onchange="handleTeacherSelectChange('sa')">
+                            <!-- options generated by JS -->
+                        </select>
+                        <button class="btn btn-outline" onclick="openTeacherSignature('sa')" style="padding: 0 15px;">
+                            <i class="fa-solid fa-pen-nib"></i> เซ็น
+                        </button>
+                    </div>
+                    <div id="sa-signature-preview-container" style="display: none; margin-top: 10px; border: 1px dashed #ccc; padding: 10px; border-radius: 8px; text-align: center; position: relative;">
+                        <img id="sa-signature-preview" src="" style="max-height: 60px;" alt="ลายเซ็นครูกิจการ">
+                        <button class="btn btn-sm btn-danger" onclick="clearTeacherSignature('sa')" style="position: absolute; top: -10px; right: -10px; border-radius: 50%; width: 25px; height: 25px; padding: 0;">
+                            <i class="fa-solid fa-times"></i>
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="form-group" style="margin-bottom: 15px;" id="group-action-parent">
+                    <label>ผู้ปกครองนักเรียน</label>
+                    <div style="display: flex; gap: 10px;">
+                        <input type="text" id="action-parent-name-input" class="form-control" style="flex: 1;" placeholder="พิมพ์ชื่อ-นามสกุล ผู้ปกครอง">
+                        <button class="btn btn-outline" onclick="openTeacherSignature('parent')" style="padding: 0 15px;">
+                            <i class="fa-solid fa-pen-nib"></i> เซ็น
+                        </button>
+                    </div>
+                    <div id="parent-signature-preview-container" style="display: none; margin-top: 10px; border: 1px dashed #ccc; padding: 10px; border-radius: 8px; text-align: center; position: relative;">
+                        <img id="parent-signature-preview" src="" style="max-height: 60px;" alt="ลายเซ็นผู้ปกครอง">
+                        <button class="btn btn-sm btn-danger" onclick="clearTeacherSignature('parent')" style="position: absolute; top: -10px; right: -10px; border-radius: 50%; width: 25px; height: 25px; padding: 0;">
+                            <i class="fa-solid fa-times"></i>
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="form-group" style="margin-bottom: 25px;" id="group-action-reason">
+                    <label style="font-weight: 500; display: flex; align-items: center; gap: 6px;">
+                        <i class="fa-solid fa-comment-dots" style="color: var(--primary);"></i> เหตุผล / หมายเหตุ (ถ้ามี)
+                    </label>
+                    <input type="text" id="action-reason-input" class="form-control" style="width: 100%;" placeholder="เช่น ตื่นสายเนื่องจากฝนตกหนัก / ลาป่วยมีใบรับรองแพทย์">
+                </div>
+                
+                <div class="form-actions" style="justify-content: center; display: flex; gap: 10px;">
+                    <button class="btn btn-primary" onclick="previewAtRiskDocument()" style="flex: 1;">
+                        <i class="fa-solid fa-floppy-disk"></i> บันทึก & เปิดดูเอกสาร
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 4: สำหรับเซ็นลายเซ็นอิเล็กทรอนิกส์ (E-Signature Pad) -->
+    <div id="modal-signature" class="modal-overlay" style="z-index: 10000;">
+        <div class="modal-box" style="max-width: 440px; padding: 20px 16px;">
+            <div class="modal-header" style="margin-bottom: 12px;">
+                <h2 id="signature-modal-title" style="font-size: 1.15rem; margin: 0;">เซ็นลายเซ็น</h2>
+                <button class="modal-close-btn close-modal-trigger" onclick="closeSignatureModal()"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="modal-body" style="text-align: center;">
+                <p style="margin-bottom: 12px; color: var(--text-muted); font-size: 13px;">กรุณาใช้นิ้วหรือเมาส์วาดลายเซ็นในกรอบด้านล่าง</p>
+                <div style="border: 2px dashed #cbd5e1; border-radius: 12px; background: #fff; margin-bottom: 16px; position: relative; overflow: hidden; box-shadow: inset 0 2px 5px rgba(0,0,0,0.02);">
+                    <canvas id="signature-pad" width="600" height="300" style="width: 100%; height: 180px; touch-action: none; cursor: crosshair; display: block;"></canvas>
+                    <div style="position: absolute; bottom: 25px; left: 8%; right: 8%; border-bottom: 1px dashed #e2e8f0; pointer-events: none;"></div>
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: nowrap;">
+                    <div style="display: flex; gap: 6px; align-items: center;">
+                        <button type="button" class="btn btn-secondary" onclick="clearSignature()" style="white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 12px; font-size: 13px; border-radius: 10px; flex-shrink: 0;">
+                            <i class="fa-solid fa-eraser"></i> ล้าง
+                        </button>
+                        <button type="button" class="btn btn-outline" onclick="triggerSignatureUpload()" style="white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 12px; font-size: 13px; border-radius: 10px; flex-shrink: 0; color: #2563eb; border-color: #93c5fd; background: #eff6ff;" title="อัปโหลดรูปภาพลายเซ็นจากเครื่อง">
+                            <i class="fa-solid fa-image"></i> เพิ่มรูป
+                        </button>
+                        <input type="file" id="signature-upload-input" accept="image/*" style="display: none;" onchange="handleSignatureFileUpload(event)">
+                    </div>
+                    <div style="display: flex; gap: 8px; align-items: center; flex-shrink: 0;">
+                        <button type="button" class="btn btn-secondary close-modal-trigger" onclick="closeSignatureModal()" style="white-space: nowrap; padding: 9px 14px; font-size: 13px; border-radius: 10px;">
+                            ยกเลิก
+                        </button>
+                        <button type="button" class="btn btn-primary" onclick="saveSignature()" style="white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 16px; font-size: 13px; border-radius: 10px;">
+                            <i class="fa-solid fa-check"></i> ยืนยัน
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 5: Modal Document Preview -->
+    <div id="modal-document-preview" class="modal-overlay" style="z-index: 9990;">
+        <div class="modal-box" style="max-width: 840px; padding: 0; background: #f3f4f6; overflow: hidden; display: flex; flex-direction: column; height: 95vh; max-height: 95vh; margin: 0 auto;">
+            <div class="modal-header" style="background: #fff; padding: 15px 20px; border-bottom: 1px solid #e5e7eb;">
+                <h3 id="preview-modal-title" style="margin: 0; font-size: 1.25rem;">ตัวอย่างเอกสาร</h3>
+                <button class="modal-close-btn" onclick="closeDocumentPreview()"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            
+            <!-- แถบสลับหมวดรายงานในหน้าพรีวิว (แสดงเฉพาะโหมดรายงาน) -->
+            <div id="preview-report-tabs" style="display: none; background: #f1f5f9; padding: 8px 12px; gap: 8px; justify-content: center; align-items: center; border-bottom: 1px solid #cbd5e1; flex-wrap: wrap;">
+                <button type="button" class="btn" id="btn-preview-tab-absent" onclick="switchPreviewReportType('absent')" style="height: 32px; padding: 0 14px; border-radius: 16px; font-size: 12px; font-weight: 700; background: #fff; color: #b91c1c; border: 1.5px solid #ef4444; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(239, 68, 68, 0.15);">
+                    <i class="fa-solid fa-user-slash"></i> ขาดเรียน (ป.ค.9)
+                </button>
+                <button type="button" class="btn" id="btn-preview-tab-late" onclick="switchPreviewReportType('late')" style="height: 32px; padding: 0 14px; border-radius: 16px; font-size: 12px; font-weight: 700; background: #fff; color: #64748b; border: 1px solid #cbd5e1; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">
+                    <i class="fa-solid fa-clock"></i> มาสาย (ป.ค.8)
+                </button>
+                <button type="button" class="btn" id="btn-preview-tab-both" onclick="switchPreviewReportType('both')" style="height: 32px; padding: 0 14px; border-radius: 16px; font-size: 12px; font-weight: 700; background: #fff; color: #64748b; border: 1px solid #cbd5e1; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">
+                    <i class="fa-solid fa-users-rectangle"></i> รวม (ขาด+สาย)
+                </button>
+            </div>
+            
+            <div class="modal-body" id="doc-preview-modal-body-wrapper" style="padding: 16px 8px; text-align: left; overflow-x: hidden; overflow-y: auto; flex: 1; background: #f8fafc; display: block;">
+                <!-- Scaling Container Wrapper -->
+                <div id="doc-preview-scale-wrapper" style="width: 794px; margin: 0 auto; transition: transform 0.2s ease; transform-origin: top left;">
+                    <!-- A4 Paper Container with Standard Thai Official Margins -->
+                    <div id="document-print-area" style="background: white; padding: 0.8cm 2.54cm 0.5cm 2.54cm; margin: 0 auto; width: 794px; min-height: 297mm; box-sizing: border-box; box-shadow: 0 4px 15px rgba(0,0,0,0.08); text-align: left; position: relative; color: #000; font-family: 'Sarabun', sans-serif;">
+                        <!-- Content will be injected here -->
+                    </div>
+                </div>
+            </div>
+            
+            <div class="modal-footer" style="background: #fff; padding: 15px 20px; border-top: 1px solid #e5e7eb; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; align-items: center; padding-bottom: max(15px, env(safe-area-inset-bottom));">
+                <button class="btn btn-primary" id="btn-open-signature" onclick="openTeacherModalFromPreview()" style="display: none; flex: 1; min-width: 130px;">
+                    <i class="fa-solid fa-pen-nib"></i> เซ็น/เปลี่ยน
+                </button>
+                <button class="btn btn-primary" id="btn-save-signature" onclick="saveDocumentData()" style="display: none; flex: 1; min-width: 140px;">
+                    <i class="fa-solid fa-floppy-disk"></i> บันทึกลายเซ็นลงระบบ
+                </button>
+                <button class="btn btn-outline" id="btn-export-excel-preview" onclick="exportCurrentReportToExcel()" style="display: none; flex: 1; min-width: 130px; background-color: #f0fdf4; color: #166534; border: 1px solid #86efac; font-weight: 600;">
+                    <i class="fa-solid fa-file-excel"></i> Excel (CSV)
+                </button>
+                <button class="btn btn-success" id="btn-download-pdf" onclick="exportDocumentToPdf()" style="flex: 1; min-width: 140px; background-color: #10b981; border-color: #10b981; color: white;">
+                    <i class="fa-solid fa-file-pdf"></i> PDF
+                </button>
+                <button class="btn btn-secondary" id="btn-print-pdf" onclick="printDocument()" style="flex: 1; min-width: 110px; background-color: #f1f5f9; color: #334155; border: 1px solid #cbd5e1;">
+                    <i class="fa-solid fa-print"></i> พิมพ์
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 5.5: ตัวเลือกรายงานคนมาสายและขาดเรียน -->
+    <div id="modal-at-risk-report-select" class="modal-overlay" style="z-index: 9980;">
+        <div class="modal-box" style="max-width: 540px; padding: 22px 20px; border-radius: 18px;">
+            <div class="modal-header" style="border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 16px;">
+                <h3 style="margin: 0; font-size: 1.15rem; color: #1e293b; display: flex; align-items: center; gap: 8px;">
+                    <i class="fa-solid fa-file-invoice" style="color: #4f46e5;"></i> รายงานคนมาสายและคนขาดเรียน
+                </h3>
+                <button class="modal-close-btn" onclick="closeAtRiskReportModal()"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            
+            <div class="modal-body" style="padding: 0;">
+                <p style="font-size: 13px; color: #64748b; margin: 0 0 14px 0;">
+                    เลือกประเภทรายงานและเงื่อนไขที่ต้องการพิมพ์เป็นเอกสารทางการ (A4) หรือส่งออกข้อมูล
+                </p>
+
+                <!-- เลือกประเภทรายงาน (3 Cards) -->
+                <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px;">
+                    <!-- Option 1: ขาดเรียน ป.ค.9 -->
+                    <label class="report-type-option" id="label-report-absent" style="display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 2px solid #ef4444; background: #fef2f2; border-radius: 12px; cursor: pointer; transition: all 0.2s;" onclick="highlightReportTypeCard('absent')">
+                        <input type="radio" name="report_type_radio" value="absent" checked style="accent-color: #ef4444; width: 18px; height: 18px; cursor: pointer;">
+                        <div style="flex: 1; min-width: 0;">
+                            <div style="font-weight: 700; color: #991b1b; font-size: 14px; display: flex; align-items: center; justify-content: space-between;">
+                                <span><i class="fa-solid fa-user-slash"></i> รายงานคนขาดเรียน (ป.ค. 9)</span>
+                                <span class="badge" id="report-count-absent" style="background: #fee2e2; color: #b91c1c; font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700;">0 คน</span>
+                            </div>
+                            <div style="font-size: 11.5px; color: #7f1d1d; margin-top: 2px;">
+                                นักเรียนที่ขาดเรียนสะสม 3 ครั้งขึ้นไป พร้อมวันที่ขาดเรียนและสถานะเอกสาร
+                            </div>
+                        </div>
+                    </label>
+
+                    <!-- Option 2: มาสาย ป.ค.8 -->
+                    <label class="report-type-option" id="label-report-late" style="display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 2px solid #e2e8f0; background: #fff; border-radius: 12px; cursor: pointer; transition: all 0.2s;" onclick="highlightReportTypeCard('late')">
+                        <input type="radio" name="report_type_radio" value="late" style="accent-color: #f59e0b; width: 18px; height: 18px; cursor: pointer;">
+                        <div style="flex: 1; min-width: 0;">
+                            <div style="font-weight: 700; color: #92400e; font-size: 14px; display: flex; align-items: center; justify-content: space-between;">
+                                <span><i class="fa-solid fa-clock"></i> รายงานคนมาสาย (ป.ค. 8)</span>
+                                <span class="badge" id="report-count-late" style="background: #fef3c7; color: #b45309; font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700;">0 คน</span>
+                            </div>
+                            <div style="font-size: 11.5px; color: #78350f; margin-top: 2px;">
+                                นักเรียนที่มาสายสะสม 3 ครั้งขึ้นไป พร้อมวันที่มาสายและสถานะเอกสาร
+                            </div>
+                        </div>
+                    </label>
+
+                    <!-- Option 3: รายงานรวม -->
+                    <label class="report-type-option" id="label-report-both" style="display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 2px solid #e2e8f0; background: #fff; border-radius: 12px; cursor: pointer; transition: all 0.2s;" onclick="highlightReportTypeCard('both')">
+                        <input type="radio" name="report_type_radio" value="both" style="accent-color: #4f46e5; width: 18px; height: 18px; cursor: pointer;">
+                        <div style="flex: 1; min-width: 0;">
+                            <div style="font-weight: 700; color: #3730a3; font-size: 14px; display: flex; align-items: center; justify-content: space-between;">
+                                <span><i class="fa-solid fa-users-rectangle"></i> รายงานรวม (ทั้งคนขาดเรียนและมาสาย)</span>
+                                <span class="badge" id="report-count-both" style="background: #e0e7ff; color: #4338ca; font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700;">0 คน</span>
+                            </div>
+                            <div style="font-size: 11.5px; color: #312e81; margin-top: 2px;">
+                                รวมรายชื่อนักเรียนกลุ่มเสี่ยงทั้งสองหมวดในตารางเดียวกัน
+                            </div>
+                        </div>
+                    </label>
+                </div>
+
+                <!-- ตัวกรองรายงานเพิ่มเติม -->
+                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; margin-bottom: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label style="font-size: 12px; font-weight: 600; color: #475569; display: block; margin-bottom: 4px;">ระดับชั้น / ห้องเรียน</label>
+                        <select id="report-modal-room-filter" class="form-control" onchange="updateReportModalCounts();" style="width: 100%; height: 36px; font-size: 13px; border-radius: 8px;">
+                            <option value="ALL">ทุกห้อง</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size: 12px; font-weight: 600; color: #475569; display: block; margin-bottom: 4px;">สถานะการติดตาม</label>
+                        <select id="report-modal-status-filter" class="form-control" onchange="updateReportModalCounts();" style="width: 100%; height: 36px; font-size: 13px; border-radius: 8px;">
+                            <option value="active">ค้างติดตาม</option>
+                            <option value="all" selected>ทั้งหมด</option>
+                            <option value="exempted">เฉพาะที่ผ่อนผัน</option>
+                        </select>
+                    </div>
+                    <div style="grid-column: 1 / -1;">
+                        <label style="font-size: 12px; font-weight: 600; color: #475569; display: block; margin-bottom: 4px;">วันที่ลงในเอกสารรายงาน</label>
+                        <input type="date" id="report-modal-date" class="form-control" style="width: 100%; height: 36px; font-size: 13px; border-radius: 8px;">
+                    </div>
+                </div>
+
+                <!-- Footer Buttons -->
+                <div style="display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap;">
+                    <button type="button" class="btn btn-secondary" onclick="closeAtRiskReportModal()" style="font-size: 13px; padding: 8px 14px; border-radius: 8px;">
+                        ยกเลิก
+                    </button>
+                    <button type="button" class="btn btn-outline" onclick="triggerReportExcelExportFromModal()" style="font-size: 13px; padding: 8px 14px; border-radius: 8px; color: #047857; border-color: #6ee7b7; background: #ecfdf5; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+                        <i class="fa-solid fa-file-excel"></i> Excel (CSV)
+                    </button>
+                    <button type="button" class="btn btn-primary" onclick="generateAndPreviewAtRiskReportFromModal()" style="font-size: 13px; padding: 8px 18px; border-radius: 8px; background: linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%); border: none; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+                        <i class="fa-solid fa-print"></i> เปิดดู & พิมพ์รายงาน
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 6: ผ่อนผันนักเรียน (Exemption Management) -->
+    <div id="modal-exemption" class="modal-overlay" style="z-index: 2300;">
+        <div class="modal-box" style="max-width: 500px; padding: 25px; border-radius: 16px;">
+            <div class="modal-header">
+                <h3 style="margin: 0; display: flex; align-items: center; gap: 8px; color: #047857; font-size: 1.15rem;">
+                    <i class="fa-solid fa-user-shield"></i> ระบบผ่อนผันนักเรียนกลุ่มเสี่ยง
+                </h3>
+                <button class="modal-close-btn" onclick="closeExemptionModal()"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="modal-body" style="padding-top: 15px;">
+                <!-- Form เพิ่มผ่อนผัน -->
+                <div style="background: #f8fafc; padding: 15px; border-radius: 12px; border: 1px solid #e2e8f0; margin-bottom: 20px;">
+                    <div style="font-weight: 700; color: #0f172a; margin-bottom: 12px; font-size: 14px; display: flex; align-items: center; gap: 6px;">
+                        <i class="fa-solid fa-plus-circle" style="color: #10b981;"></i> เพิ่มการผ่อนผันนักเรียน
+                    </div>
+                    <div class="form-group" style="margin-bottom: 12px;">
+                        <label style="font-weight: 600; margin-bottom: 4px; display: block; font-size: 13px;">เลือกนักเรียนกลุ่มเสี่ยง</label>
+                        <select id="exemption-student-select" class="form-control" style="width: 100%; font-size: 13px;">
+                            <!-- Options generated by JS -->
+                        </select>
+                    </div>
+                    <div class="form-group" style="margin-bottom: 12px;">
+                        <label style="font-weight: 600; margin-bottom: 4px; display: block; font-size: 13px;">ประเภทการผ่อนผัน</label>
+                        <select id="exemption-type-select" class="form-control" style="width: 100%; font-size: 13px;">
+                            <option value="สาย">ผ่อนผันการมาสาย (ป.ค. 8)</option>
+                            <option value="ขาด">ผ่อนผันการขาดเรียน (ป.ค. 9)</option>
+                            <option value="ทั้งหมด" selected>ผ่อนผันทั้งหมด (ขาดและสาย)</option>
+                        </select>
+                    </div>
+                    <div class="form-group" style="margin-bottom: 15px;">
+                        <label style="font-weight: 600; margin-bottom: 4px; display: block; font-size: 13px;">หมายเหตุ / เหตุผลการผ่อนผัน</label>
+                        <input type="text" id="exemption-reason-input" class="form-control" style="width: 100%; font-size: 13px;" placeholder="เช่น ผ่านการเยี่ยมบ้านแล้ว: ช่วยผู้ปกครองขายของ / ดูแลผู้ป่วย">
+                    </div>
+                    <div class="form-actions" style="display: flex; gap: 10px; justify-content: flex-end;">
+                        <button class="btn btn-secondary" onclick="closeExemptionModal()" style="font-size: 13px;">ยกเลิก</button>
+                        <button class="btn btn-success" onclick="saveExemptionRecord()" style="background: #10b981; border: none; color: white; font-weight: 600; padding: 8px 18px; font-size: 13px;">
+                            <i class="fa-solid fa-floppy-disk"></i> บันทึกผ่อนผัน
+                        </button>
+                    </div>
+                </div>
+
+                <!-- รายการผ่อนผันปัจจุบัน -->
+                <div style="border-top: 1px solid #e2e8f0; padding-top: 15px;">
+                    <div style="font-weight: 700; color: #0f172a; margin-bottom: 10px; font-size: 14px; display: flex; align-items: center; justify-content: space-between;">
+                        <span><i class="fa-solid fa-list-check" style="color: #3b82f6;"></i> รายการผ่อนผันปัจจุบัน</span>
+                        <span id="exemption-count-badge" class="badge" style="background: #e0f2fe; color: #0369a1; font-size: 11px; padding: 2px 8px; border-radius: 10px;">0 รายการ</span>
+                    </div>
+                    <div id="exemption-list-modal-container" style="max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;">
+                        <!-- JS injected list of active exemptions -->
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 7: รายละเอียดผ่อนผันและประวัติเอกสารย้อนหลัง -->
+    <div id="modal-exemption-detail" class="modal-overlay" style="z-index: 2350;">
+        <div class="modal-box" style="max-width: 520px; padding: 24px; border-radius: 16px;">
+            <div class="modal-header" style="border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 16px;">
+                <h3 style="margin: 0; display: flex; align-items: center; gap: 8px; color: #047857; font-size: 1.15rem;">
+                    <i class="fa-solid fa-user-shield"></i> รายละเอียดผ่อนผัน & ประวัติเอกสาร
+                </h3>
+                <button class="modal-close-btn" onclick="closeExemptionDetailModal()"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="modal-body" id="exemption-detail-body" style="padding-top: 0;">
+                <!-- JS Inject Content -->
+            </div>
+            <div class="modal-footer" style="margin-top: 16px; text-align: right; border-top: 1px solid #e2e8f0; padding-top: 12px;">
+                <button class="btn btn-secondary" onclick="closeExemptionDetailModal()" style="padding: 6px 18px; font-weight: 600;">ปิดหน้าต่าง</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- App Loader -->
+    <div id="app-loader">
+        <i class="fa-solid fa-spinner fa-spin" style="font-size: 38px; color: #ef4444;"></i>
+        <span style="font-size: 14px; font-weight: 600; color: #475569;">กำลังประมวลผลข้อมูล...</span>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- ==================== LIBRARIES & SCRIPTS ==================== -->
+    <!-- Flatpickr JS & Thai Locale -->
+    <script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
+    <script src="https://npmcdn.com/flatpickr/dist/l10n/th.js"></script>
+    
+    <!-- SignaturePad JS -->
+    <script src="https://cdn.jsdelivr.net/npm/signature_pad@4.1.7/dist/signature_pad.umd.min.js"></script>
+    
+    <!-- Supabase JS SDK (v2) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    
+    <!-- html2canvas and jsPDF for PDF Export -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+    <!-- Custom Frontend JavaScript -->
+    <script src="config.js?v=sbwk_clean_v29" charset="utf-8"></script>
+    <script src="documents.js?v=sbwk_clean" charset="utf-8"></script>
+    <script src="at-risk.js?v=20261101_report_v2" charset="utf-8"></script>
+</body>
+</html>

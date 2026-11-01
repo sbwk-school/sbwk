@@ -85,20 +85,22 @@ async function getStudentsSafe() {
         try {
             const { data } = await db.from('std').select('*').order('grade').order('room').order('no');
             if (data && data.length > 0) {
-                let roomCounters = {};
+                // เก็บข้อมูลนักเรียนทั้งหมดรวม status เพื่อให้ประวัติเก่าแสดงชื่อได้ครบ
                 students = data.map(r => {
-                    let s = {
-                        studentId: r.student_id,
-                        grade: r.grade,
-                        room: r.room,
-                        no: r.no,
-                        fullName: r.full_name,
-                        gender: r.gender || '1'
+                    let g = String(r.grade || '').trim();
+                    let cleanGrade = g.startsWith('ม.') ? g : (g.startsWith('ม') ? `ม.${g.substring(1).trim()}` : (g ? `ม.${g}` : ''));
+                    let realNo = (r.no !== undefined && r.no !== null && r.no !== '') ? parseInt(r.no, 10) : '';
+                    let fullName = r.full_name || `${r.prefix || ''}${r.name || ''} ${r.surname || ''}`.trim();
+
+                    return {
+                        studentId: String(r.student_id).trim(),
+                        grade: cleanGrade,
+                        room: String(r.room || '').trim(),
+                        no: realNo,
+                        fullName: fullName,
+                        gender: r.gender || '1',
+                        status: String(r.status || '').trim()
                     };
-                    let rKey = `${s.grade}/${s.room}`;
-                    if (!roomCounters[rKey]) roomCounters[rKey] = 1;
-                    s.no = roomCounters[rKey]++;
-                    return s;
                 });
                 return students;
             }
@@ -125,7 +127,8 @@ async function getUsersSafe() {
                     code: u.code || ('T' + String(idx + 1).padStart(3, '0')),
                     name: u.name,
                     role: u.role || 'TEACHER',
-                    pin: u.pin
+                    pin: u.pin,
+                    hasPin: !!u.pin
                 }));
                 return users;
             }
@@ -149,14 +152,15 @@ async function fetchMisconductDataOnce() {
     }
     try {
         await Promise.all([getStudentsSafe(), getUsersSafe()]);
-        const { data, error } = await db.from('mis').select('*').order('date', { ascending: false });
+        const { data, error } = await db.from('mis').select('*').order('date', { ascending: false }).order('id', { ascending: false });
         if (error) throw error;
         misconductLogs = (data || []).map(r => {
-            const st = students.find(s => s.studentId === r.student_id);
+            const rSid = String(r.student_id || '').trim();
+            const st = students.find(s => String(s.studentId || '').trim() === rSid);
             return {
                 id: r.id,
                 date: r.date,
-                studentId: r.student_id,
+                studentId: rSid,
                 name: st ? st.fullName : '-',
                 grade: st ? st.grade : (r.grade || '-'),
                 room: st ? st.room : (r.room || '-'),
@@ -173,6 +177,16 @@ async function fetchMisconductDataOnce() {
     } finally {
         setLoader(false);
     }
+}
+
+function escapeHtml(text) {
+    if (text === null || text === undefined) return '';
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
 }
 
 function renderMisconductTable() {
@@ -202,6 +216,14 @@ function renderMisconductTable() {
         const recorderTeacher = users.find(u => u.code === item.recorder || u.name === item.recorder);
         const displayRecorderName = recorderTeacher ? recorderTeacher.name : (item.recorder || 'ครูผู้สอน');
         
+        const safeName = escapeHtml(item.name);
+        const safeGrade = escapeHtml(item.grade);
+        const safeRoom = escapeHtml(item.room);
+        const safeDate = escapeHtml(formattedDate);
+        const safeDesc = escapeHtml(item.description);
+        const safeRecorder = escapeHtml(displayRecorderName);
+        const safeResolution = escapeHtml(item.resolution || '-');
+        
         tr.innerHTML = `
             <td class="txt-center">
                 <button type="button" class="btn-toggle-resolve" data-id="${item.id}" style="background: none; border: none; cursor: pointer; color: ${item.resolved ? 'var(--color-success, #10b981)' : '#cbd5e1'}; font-size: 24px; padding: 0; display: flex; align-items: center; justify-content: center; margin: 0 auto; transition: 0.2s;" title="${item.resolved ? 'แก้ไขแล้ว (คลิกเพื่อแก้ไข/ยกเลิก)' : 'ยังไม่แก้ไข (คลิกเพื่อบันทึกการแก้ไข)'}">
@@ -209,12 +231,12 @@ function renderMisconductTable() {
                 </button>
             </td>
             <td class="txt-center row-clickable">${index + 1}</td>
-            <td class="row-clickable" style="white-space: nowrap;"><strong>${item.name}</strong></td>
-            <td class="row-clickable">${item.grade}/${item.room}</td>
-            <td class="row-clickable">${formattedDate}</td>
-            <td class="row-clickable" style="max-width: 140px;"><div style="font-size: 13px; color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${item.description}">${item.description}</div></td>
-            <td class="row-clickable" style="max-width: 120px;"><div style="font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${displayRecorderName}">${displayRecorderName}</div></td>
-            <td class="row-clickable" style="max-width: 140px;"><div style="font-size: 13px; color: ${item.resolution ? '#166534' : 'var(--text-muted)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${item.resolution || '-'}">${item.resolution || '-'}</div></td>
+            <td class="row-clickable" style="white-space: nowrap;"><strong>${safeName}</strong></td>
+            <td class="row-clickable">${safeGrade}/${safeRoom}</td>
+            <td class="row-clickable">${safeDate}</td>
+            <td class="row-clickable" style="max-width: 140px;"><div style="font-size: 13px; color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeDesc}">${safeDesc}</div></td>
+            <td class="row-clickable" style="max-width: 120px;"><div style="font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeRecorder}">${safeRecorder}</div></td>
+            <td class="row-clickable" style="max-width: 140px;"><div style="font-size: 13px; color: ${item.resolution ? '#166534' : 'var(--text-muted)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeResolution}">${safeResolution}</div></td>
             <td class="txt-center">
                 <button class="delete-btn" onclick="deleteMisconduct('${item.id}')" title="ลบรายการ" style="color: #ef4444; background: none; border: none; cursor: pointer; padding: 4px 8px; font-size: 14px;">
                     <i class="fa-solid fa-trash-can"></i>
@@ -288,30 +310,36 @@ function renderMisconductTable() {
                 
                 modal.classList.remove("active");
                 
-                openPinModal("ป้อนรหัสแอดมิน / ครูปกครอง", "STUDENT_AFFAIRS", async (pin, userName) => {
-                    item.resolved = newStatus;
+                requestLogin("STUDENT_AFFAIRS", async (pin, userName) => {
+                    setLoader(true);
+                    let resolutionFull = "";
                     if (newStatus) {
                         const dateStr = new Date().toLocaleDateString('th-TH');
-                        item.resolution = `${resolutionText} (${userName}, ${dateStr})`;
-                    } else {
-                        item.resolution = "";
+                        resolutionFull = `${resolutionText} (${userName || "ครูปกครอง"}, ${dateStr})`;
                     }
-                    
-                    renderMisconductTable();
-                    
+
                     const db = getSupabase();
                     if (db) {
                         try {
                             const { error: dbErr } = await db.from('mis').update({
                                 resolved: newStatus,
-                                resolution: item.resolution
+                                resolution: resolutionFull
                             }).eq('id', id);
                             if (dbErr) throw dbErr;
+
+                            // อัปเดตสถานะและเรนเดอร์ตารางหลังจากคำสั่ง update สำเร็จจริงเท่านั้น
+                            item.resolved = newStatus;
+                            item.resolution = resolutionFull;
+                            renderMisconductTable();
                             showToast("อัปเดตสถานะความประพฤติเรียบร้อย ⚡", "success");
                         } catch (err) {
                             console.error("Supabase toggle resolve error:", err);
-                            showToast("เกิดข้อผิดพลาดในการอัปเดตสถานะ", "error");
+                            showToast("เกิดข้อผิดพลาดในการอัปเดตสถานะ: " + (err.message || String(err)), "error");
+                        } finally {
+                            setLoader(false);
                         }
+                    } else {
+                        setLoader(false);
                     }
                 });
             };
@@ -323,9 +351,24 @@ function renderMisconductTable() {
 
 // Delete Misconduct
 window.deleteMisconduct = function(id) {
-    if (!confirm("คุณแน่ใจหรือไม่ว่าต้องการลบบันทึกความประพฤตินี้?")) return;
+    const modal = document.getElementById("modal-confirm-delete");
+    if (modal) {
+        const btnConfirm = document.getElementById("btn-confirm-delete-action");
+        if (btnConfirm) {
+            btnConfirm.onclick = () => {
+                modal.classList.remove("active");
+                executeDeleteMisconduct(id);
+            };
+        }
+        modal.classList.add("active");
+        return;
+    }
+    executeDeleteMisconduct(id);
+};
+
+function executeDeleteMisconduct(id) {
     
-    openPinModal("ป้อนรหัสแอดมิน / ครูปกครอง", "STUDENT_AFFAIRS", async () => {
+    requestLogin("STUDENT_AFFAIRS", async () => {
         setLoader(true);
         const db = getSupabase();
         if (db) {
@@ -360,9 +403,17 @@ function handleMisconductSearch(query) {
         return;
     }
     
-    const filtered = students.filter(s => 
-        (s.fullName && s.fullName.toLowerCase().includes(query.toLowerCase())) || 
-        (s.studentId && String(s.studentId).includes(query))
+    const qLower = query.toLowerCase().trim();
+    // กรองเฉพาะนักเรียนที่ยังศึกษาอยู่ (status !== 'ออก' และ no !== 99)
+    const activeStudents = students.filter(s => {
+        const isOut = String(s.status || '').trim() === 'ออก';
+        const isNo99 = Number(s.no) === 99;
+        return !isOut && !isNo99;
+    });
+    
+    const filtered = activeStudents.filter(s => 
+        (s.fullName && s.fullName.toLowerCase().includes(qLower)) || 
+        (s.studentId && String(s.studentId).includes(qLower))
     ).slice(0, 15);
     
     if (filtered.length === 0) {
@@ -402,10 +453,15 @@ async function submitMisconduct(pinCode, userName = null) {
         showToast("กรุณากรอกข้อมูลบันทึกความประพฤติให้ครบถ้วน", "error");
         return;
     }
+
+    if (!selectedMisconductStudent || !selectedMisconductStudent.studentId) {
+        showToast("กรุณาคลิกเลือกรายชื่อนักเรียนจากรายการค้นหา", "warning");
+        return;
+    }
     
     setLoader(true);
-    const newId = "M" + Math.random().toString(36).substring(2, 6).toUpperCase();
-    const studentId = selectedMisconductStudent ? selectedMisconductStudent.studentId : "-";
+    const newId = "M" + Date.now().toString(36).toUpperCase() + Math.random().toString(36).substring(2, 6).toUpperCase();
+    const studentId = String(selectedMisconductStudent.studentId).trim();
     
     let activeTeacher = null;
     if (userName) {
@@ -511,6 +567,10 @@ async function verifyPinAndRun() {
     const errorMsg = document.getElementById("pin-error-message");
     errorMsg.innerText = "กำลังตรวจสอบรหัส...";
     
+    if (users.length === 0) {
+        await getUsersSafe();
+    }
+    
     let matchedUser = users.find(u => String(u.pin).trim() === String(pinDigits).trim());
     
     if (!matchedUser && users.length === 0 && pinDigits === "9999") {
@@ -518,7 +578,7 @@ async function verifyPinAndRun() {
     }
     
     if (matchedUser) {
-        const userRole = matchedUser.role;
+        const userRole = String(matchedUser.role || "TEACHER").toUpperCase();
         const userName = matchedUser.name;
         
         let isAuthorized = false;
@@ -528,14 +588,18 @@ async function verifyPinAndRun() {
             isAuthorized = true;
         } else if (pinRequiredRole === "STUDENT_AFFAIRS" && (userRole === "ADMIN" || userRole === "STUDENT_AFFAIRS" || userRole === "กิจการนักเรียน")) {
             isAuthorized = true;
+        } else if (pinRequiredRole === "STUDENT_AFFAIRS_ONLY" && (userRole === "ADMIN" || userRole === "STUDENT_AFFAIRS" || userRole === "กิจการนักเรียน")) {
+            isAuthorized = true;
         }
         
         if (isAuthorized) {
             loggedInUser = matchedUser;
+            if (window.SBWK_SESSION) window.SBWK_SESSION.setUser(matchedUser);
+            updateUserSessionUI();
             document.getElementById("modal-pin").classList.remove("active");
             if (pinCallback) pinCallback(pinDigits, userName, userRole);
         } else {
-            errorMsg.innerText = "คุณไม่มีสิทธิ์ในการดำเนินรายการนี้";
+            errorMsg.innerText = "คุณไม่มีสิทธิ์ในการดำเนินรายการนี้ (เฉพาะแอดมินหรือครูปกครอง)";
             pinDigits = "";
             updatePinDots();
         }
@@ -549,26 +613,208 @@ async function verifyPinAndRun() {
 window.requestLogin = function(roleRequired = "ANY", callback = null) {
     if (loggedInUser) {
         let isAuthorized = false;
-        const userRole = loggedInUser.role;
+        const userRole = String(loggedInUser.role || "TEACHER").toUpperCase();
         if (roleRequired === "ANY") isAuthorized = true;
         else if (roleRequired === "ADMIN" && userRole === "ADMIN") isAuthorized = true;
         else if (roleRequired === "STUDENT_AFFAIRS" && (userRole === "ADMIN" || userRole === "STUDENT_AFFAIRS" || userRole === "กิจการนักเรียน")) isAuthorized = true;
+        else if (roleRequired === "STUDENT_AFFAIRS_ONLY" && (userRole === "ADMIN" || userRole === "STUDENT_AFFAIRS" || userRole === "กิจการนักเรียน")) isAuthorized = true;
         
         if (isAuthorized) {
             if (callback) callback(loggedInUser.pin, loggedInUser.name, loggedInUser.role);
+            return;
         } else {
-            showToast("คุณไม่มีสิทธิ์ในการดำเนินรายการนี้", "error");
+            showToast("คุณไม่มีสิทธิ์ในการดำเนินรายการนี้ (เฉพาะแอดมินหรือฝ่ายกิจการฯ เท่านั้น)", "error");
+            return;
         }
     } else {
         openPinModal("กรุณาเข้าสู่ระบบ", roleRequired, callback);
     }
 };
 
+window.updateUserSessionUI = function() {
+    const loggedOutSpan = document.getElementById('session-logged-out');
+    const loggedInSpan = document.getElementById('session-logged-in');
+    if (loggedInUser) {
+        if (loggedOutSpan) loggedOutSpan.style.display = 'none';
+        if (loggedInSpan) {
+            loggedInSpan.style.display = 'inline-flex';
+            let shortName = loggedInUser.name || "ผู้ใช้งาน";
+            shortName = shortName.replace(/^(นาย|นางสาว|นาง|ด\.ช\.|ด\.ญ\.|คุณครู|ครู)\s*/, '');
+            shortName = shortName.split(/\s+/)[0];
+            const nameEl = document.getElementById('user-session-name');
+            if (nameEl) nameEl.innerText = shortName;
+        }
+    } else {
+        if (loggedOutSpan) loggedOutSpan.style.display = 'inline-flex';
+        if (loggedInSpan) loggedInSpan.style.display = 'none';
+    }
+};
+
+window.logout = function() {
+    loggedInUser = null;
+    if (window.SBWK_SESSION) window.SBWK_SESSION.clearUser();
+    sessionStorage.removeItem("sbwk_admin_auth");
+    sessionStorage.removeItem("sbwk_admin_user");
+    updateUserSessionUI();
+    showToast("ออกจากระบบเรียบร้อยแล้ว");
+};
+
+// =========================================================
+// Register Modal Functions
+// =========================================================
+
+window.openRegisterModal = async function() {
+    await getUsersSafe();
+    const select = document.getElementById("reg-teacher-select");
+    if (!select) return;
+    select.innerHTML = '<option value="">-- กรุณาเลือก --</option>';
+    
+    users.forEach(u => {
+        if (u.name !== "Admin") {
+            const option = document.createElement("option");
+            option.value = u.name;
+            option.innerText = `${u.name} ${u.code ? '(' + u.code + ')' : ''} ${u.hasPin ? '✅' : '❌'}`;
+            select.appendChild(option);
+        }
+    });
+    
+    const newOption = document.createElement("option");
+    newOption.value = "NEW_TEACHER";
+    newOption.innerText = "** เพิ่มครูคนใหม่ **";
+    select.appendChild(newOption);
+    
+    const wrapper = document.getElementById("reg-new-teacher-wrapper");
+    if (wrapper) wrapper.classList.add("hidden");
+    const newNameInput = document.getElementById("reg-new-teacher-name");
+    if (newNameInput) newNameInput.value = "";
+    const pinInput = document.getElementById("reg-teacher-pin");
+    if (pinInput) pinInput.value = "";
+    
+    const modalPin = document.getElementById("modal-pin");
+    if (modalPin) modalPin.classList.remove("active");
+    const modalReg = document.getElementById("modal-register");
+    if (modalReg) modalReg.classList.add("active");
+};
+
+window.handleRegisterSubmit = async function() {
+    const select = document.getElementById("reg-teacher-select");
+    if (!select) return;
+    const selectVal = select.value;
+    const pinInput = document.getElementById("reg-teacher-pin");
+    const pinVal = pinInput ? pinInput.value.trim() : "";
+    let name = selectVal;
+    
+    if (selectVal === "NEW_TEACHER") {
+        const newNameInput = document.getElementById("reg-new-teacher-name");
+        name = newNameInput ? newNameInput.value.trim() : "";
+        if (!name) {
+            showToast("กรุณาระบุชื่อ-นามสกุลครูท่านใหม่", "error");
+            return;
+        }
+    }
+    
+    if (!selectVal) {
+        showToast("กรุณาเลือกรายชื่อผู้ต้องการลงทะเบียน", "error");
+        return;
+    }
+    
+    if (!/^[0-9]{4}$/.test(pinVal)) {
+        showToast("กรุณากรอกรหัส PIN เป็นตัวเลข 4 หลัก (0-9 เท่านั้น)", "error");
+        return;
+    }
+    
+    const duplicateUser = users.find(u => String(u.pin || "").trim() === String(pinVal).trim() && u.name !== name);
+    if (duplicateUser) {
+        showToast("รหัส PIN นี้ถูกใช้งานโดยคุณครูท่านอื่นแล้ว กรุณาตั้งรหัสอื่น", "error");
+        return;
+    }
+    
+    const modalReg = document.getElementById("modal-register");
+    if (modalReg) modalReg.classList.remove("active");
+    
+    const existingUser = users.find(u => u.name === name);
+    const existingRole = existingUser ? (existingUser.role || 'TEACHER') : 'TEACHER';
+    const existingCode = existingUser ? (existingUser.code || '') : '';
+    await saveUserRegistration(name, existingCode, pinVal, existingRole);
+};
+
+async function saveUserRegistration(name, code, pinCode, role) {
+    setLoader(true);
+    const db = getSupabase();
+    if (!db) {
+        setLoader(false);
+        return;
+    }
+    
+    try {
+        let existingUser = users.find(u => u.name === name || (code && u.code === code));
+        let assignedCode = code;
+        
+        if (existingUser) {
+            // ครูเดิมในระบบ -> ใช้ update ตามรหัสครูหรือชื่อ (ไม่เสี่ยง Error ON CONFLICT)
+            assignedCode = existingUser.code || code || ('T' + String(users.length + 1).padStart(3, '0'));
+            const updateFilter = existingUser.code ? { code: existingUser.code } : { name: name };
+            const { error } = await db.from('usr')
+                .update({
+                    pin: pinCode,
+                    role: role || existingUser.role || 'TEACHER'
+                })
+                .match(updateFilter);
+            if (error) throw error;
+            
+            existingUser.code = assignedCode;
+            existingUser.pin = pinCode;
+            existingUser.hasPin = true;
+            if (role) existingUser.role = role;
+        } else {
+            // ครูท่านใหม่ -> คำนวณ max T-number ป้องกันรหัสชน แล้วใช้ insert
+            let maxNum = 0;
+            users.forEach(u => {
+                const match = String(u.code || '').match(/T(\d+)/i);
+                if (match) {
+                    const num = parseInt(match[1], 10);
+                    if (!isNaN(num) && num > maxNum) maxNum = num;
+                }
+            });
+            assignedCode = 'T' + String(maxNum + 1).padStart(3, '0');
+            
+            const { error } = await db.from('usr').insert({
+                code: assignedCode,
+                name: name,
+                pin: pinCode,
+                role: role || 'TEACHER'
+            });
+            if (error) throw error;
+            
+            users.push({
+                code: assignedCode,
+                name: name,
+                role: role || 'TEACHER',
+                pin: pinCode,
+                hasPin: true
+            });
+        }
+        
+        showToast(`ลงทะเบียนคุณครู ${name} (${assignedCode}) เรียบร้อย ⚡`, "success");
+    } catch (dbErr) {
+        console.error("Supabase saveUserRegistration error:", dbErr);
+        showToast("เกิดข้อผิดพลาดในการลงทะเบียน: " + (dbErr.message || String(dbErr)), "error");
+    } finally {
+        setLoader(false);
+    }
+}
+
 // =========================================================
 // Initialization
 // =========================================================
 
 document.addEventListener("DOMContentLoaded", async () => {
+    // Restore user session if already authenticated
+    if (!loggedInUser && window.SBWK_SESSION) {
+        const saved = window.SBWK_SESSION.getUser();
+        if (saved) loggedInUser = saved;
+    }
+    updateUserSessionUI();
     // Open Add Misconduct Modal
     const btnOpen = document.getElementById("btn-open-add-misconduct");
     if (btnOpen) {
@@ -597,16 +843,58 @@ document.addEventListener("DOMContentLoaded", async () => {
     const btnSubmit = document.getElementById("btn-submit-misconduct");
     if (btnSubmit) {
         btnSubmit.onclick = () => {
+            const dateInput = document.getElementById("misconduct-date-input")?.value;
+            const descInput = document.getElementById("misconduct-desc-input")?.value.trim();
+            const searchInput = document.getElementById("misconduct-student-search")?.value.trim();
+
+            if (!dateInput || !searchInput || !descInput) {
+                showToast("กรุณากรอกข้อมูลบันทึกความประพฤติให้ครบถ้วน", "error");
+                return;
+            }
+
+            if (!selectedMisconductStudent || !selectedMisconductStudent.studentId) {
+                showToast("กรุณาคลิกเลือกรายชื่อนักเรียนจากรายการค้นหา", "warning");
+                return;
+            }
+
             requestLogin("ANY", (pinCode, userName) => {
                 submitMisconduct(pinCode, userName);
             });
         };
     }
+
+    // Register Teacher Select change
+    const regSelect = document.getElementById("reg-teacher-select");
+    if (regSelect) {
+        regSelect.onchange = (e) => {
+            const wrapper = document.getElementById("reg-new-teacher-wrapper");
+            if (wrapper) {
+                if (e.target.value === "NEW_TEACHER") {
+                    wrapper.classList.remove("hidden");
+                } else {
+                    wrapper.classList.add("hidden");
+                }
+            }
+        };
+    }
     
-    // Close Modals Trigger
+    // Register Teacher Submit button
+    const btnSubmitReg = document.getElementById("btn-submit-registration");
+    if (btnSubmitReg) {
+        btnSubmitReg.onclick = () => {
+            handleRegisterSubmit();
+        };
+    }
+    
+    // Close Modals Trigger (ปิดเฉพาะหน้าต่างปัจจุบัน)
     document.querySelectorAll(".close-modal-trigger").forEach(trigger => {
         trigger.onclick = () => {
-            document.querySelectorAll(".modal-overlay").forEach(m => m.classList.remove("active"));
+            const currentModal = trigger.closest(".modal-overlay");
+            if (currentModal) {
+                currentModal.classList.remove("active");
+            } else {
+                document.querySelectorAll(".modal-overlay").forEach(m => m.classList.remove("active"));
+            }
             const dd = document.getElementById("misconduct-student-dropdown");
             if (dd) dd.classList.remove("active");
         };

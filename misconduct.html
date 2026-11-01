@@ -95,6 +95,47 @@
             color: #1e293b;
         }
 
+        .nav-back-text-short {
+            display: none;
+        }
+
+        @media (max-width: 640px) {
+            .misconduct-navbar {
+                padding: 0 12px;
+                height: 60px;
+            }
+            .misconduct-nav-logo {
+                width: 32px;
+                height: 32px;
+            }
+            .misconduct-nav-title h3 {
+                font-size: 13px;
+            }
+            .misconduct-nav-title p {
+                display: none;
+            }
+            .nav-back-btn {
+                padding: 6px 10px;
+                font-size: 11.5px;
+                border-radius: 8px;
+                gap: 4px;
+            }
+            .nav-back-text-full {
+                display: none;
+            }
+            .nav-back-text-short {
+                display: inline;
+            }
+            .header-session {
+                font-size: 11px;
+                padding: 4px 8px;
+            }
+            .misconduct-main-wrapper {
+                margin-top: 60px;
+                padding: 14px;
+            }
+        }
+
         .misconduct-main-wrapper {
             margin-top: 68px;
             padding: 24px;
@@ -179,10 +220,24 @@
                 <p>งานกิจการนักเรียน โรงเรียนซับบอนวิทยาคม</p>
             </div>
         </a>
-        <div style="display: flex; align-items: center; gap: 10px;">
+        <div style="display: flex; align-items: center; gap: 8px;">
+            <!-- User Session Banner inside header (เหมือนหน้าหลัก 100%) -->
+            <div id="user-session-banner" class="header-session">
+                <span id="session-logged-out" style="display: flex; align-items: center;">
+                    <i class="fa-solid fa-user-circle" style="color: var(--text-muted, #64748b); margin-right: 4px; font-size: 15px;"></i> 
+                    <button type="button" onclick="requestLogin()" style="background: none; border: none; color: var(--color-primary, #4f46e5); cursor: pointer; font-size: inherit; font-weight: bold; text-decoration: underline; padding: 0; font-family: inherit;">เข้าสู่ระบบ</button>
+                </span>
+                <span id="session-logged-in" style="display: none; align-items: center;">
+                    <i class="fa-solid fa-user-circle" style="color: var(--color-primary, #4f46e5); margin-right: 4px; font-size: 15px;"></i> 
+                    <span style="color: var(--text-main, #1e293b); font-weight: 500; margin-right: 8px;" id="user-session-name"></span>
+                    <button type="button" onclick="logout()" style="background: none; border: none; color: #ef4444; cursor: pointer; font-size: inherit; text-decoration: underline; padding: 0; font-family: inherit;">ออกจากระบบ</button>
+                </span>
+            </div>
+
             <a href="index.html" class="nav-back-btn">
                 <i class="fa-solid fa-arrow-left"></i>
-                <span>กลับระบบหลัก</span>
+                <span class="nav-back-text-full">กลับระบบหลัก</span>
+                <span class="nav-back-text-short">กลับ</span>
             </a>
         </div>
     </header>
@@ -334,8 +389,8 @@
     <!-- Modal 4: คีย์บอร์ดกดรหัส PIN 4 หลัก (สำหรับยืนยันสิทธิ์) -->
     <div id="modal-pin" class="modal-overlay" style="z-index: 2500;">
         <div class="pin-pad-container">
-            <h2 id="pin-modal-title">กรอกรหัสผ่าน PIN 4 หลัก</h2>
-            <p id="pin-modal-subtitle">เพื่อยืนยันตัวตนครูผู้บันทึกข้อมูล</p>
+            <h2 id="pin-modal-title">กรุณาเข้าสู่ระบบ</h2>
+            <p id="pin-modal-subtitle">กรุณากรอกรหัสผ่านเพื่อยืนยันสิทธิ์</p>
             
             <div class="pin-display">
                 <div class="pin-dot"></div>
@@ -360,6 +415,62 @@
                 <button class="key-btn" data-key="0">0</button>
                 <button class="key-btn cancel" data-key="cancel"><i class="fa-solid fa-xmark"></i></button>
             </div>
+            <div style="margin-top: 25px; border-top: 1px solid #eee; padding-top: 20px; text-align: center;">
+                <p style="font-size: 0.85em; color: var(--color-text-light); margin-bottom: 10px;">คุณครูที่ยังไม่มีรหัส PIN</p>
+                <button class="btn btn-secondary" onclick="openRegisterModal()" style="width: 100%; justify-content: center; background: #f8fafc; color: var(--color-primary); border: 1px solid #e2e8f0;"><i class="fa-solid fa-user-plus"></i> ลงทะเบียนครู</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 5: ลงทะเบียนครูและผู้ใช้งานระบบ -->
+    <div id="modal-register" class="modal-overlay" style="z-index: 3000;">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h2>ลงทะเบียนครูและผู้ใช้งานระบบ</h2>
+                <button class="modal-close-btn close-modal-trigger"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label for="reg-teacher-select">เลือกรายชื่อครู</label>
+                    <select id="reg-teacher-select" class="form-control">
+                        <option value="">-- กรุณาเลือก --</option>
+                    </select>
+                </div>
+                
+                <div class="form-group hidden" id="reg-new-teacher-wrapper">
+                    <label for="reg-new-teacher-name">ชื่อ-นามสกุล ครูท่านใหม่</label>
+                    <input type="text" id="reg-new-teacher-name" class="form-control" placeholder="ระบุ ชื่อ และ นามสกุล">
+                </div>
+
+                <div class="form-group">
+                    <label for="reg-teacher-pin">ตั้งรหัส PIN 4 หลัก</label>
+                    <input type="text" id="reg-teacher-pin" class="form-control" placeholder="ตัวเลข 4 หลัก เช่น 1234" maxlength="4" pattern="[0-9]{4}">
+                </div>
+
+                <div class="form-actions">
+                    <button class="btn btn-secondary close-modal-trigger">ยกเลิก</button>
+                    <button class="btn btn-primary" id="btn-submit-registration">บันทึกการลงทะเบียน</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 6: หน้าต่างยืนยันการลบบันทึกแบบสวยงาม (Custom Confirm Modal) -->
+    <div id="modal-confirm-delete" class="modal-overlay" style="z-index: 3500;" onclick="if(event.target === this) this.classList.remove('active')">
+        <div class="modal-box confirmation-modal-box" style="max-width: 380px; text-align: center; padding: 28px 24px; border-radius: 20px; background: #ffffff; box-shadow: 0 20px 40px rgba(0,0,0,0.15); border: 1px solid var(--border-color, #e2e8f0);">
+            <div style="font-size: 3.2rem; color: #ef4444; margin-bottom: 16px;">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+            </div>
+            <h2 id="confirm-delete-title" style="color: #1e293b; font-size: 1.25rem; margin: 0 0 8px 0; font-weight: 700;">ยืนยันการลบบันทึก?</h2>
+            <p id="confirm-delete-desc" style="color: #64748b; font-size: 0.92rem; line-height: 1.6; margin: 0 0 24px 0;">
+                คุณแน่ใจหรือไม่ว่าต้องการลบบันทึกความประพฤตินี้?<br>การกระทำนี้จะลบข้อมูลออกจากระบบอย่างถาวร
+            </p>
+            <div class="form-actions" style="justify-content: center; gap: 12px; display: flex; width: 100%;">
+                <button class="btn btn-secondary close-modal-trigger" style="padding: 10px 18px; flex: 1; border-radius: 10px; font-weight: 600;">ยกเลิก</button>
+                <button class="btn btn-danger" id="btn-confirm-delete-action" style="background-color: #ef4444; border: none; padding: 10px 18px; flex: 1; color: white; border-radius: 10px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 6px;">
+                    <i class="fa-solid fa-trash-can"></i> ยืนยันการลบ
+                </button>
+            </div>
         </div>
     </div>
 
@@ -375,6 +486,6 @@
     
     <!-- Custom Frontend JavaScript -->
     <script src="config.js?v=sbwk_clean" charset="utf-8"></script>
-    <script src="misconduct.js?v=sbwk_clean" charset="utf-8"></script>
+    <script src="misconduct.js?v=20261027_v8" charset="utf-8"></script>
 </body>
 </html>

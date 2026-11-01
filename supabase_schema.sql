@@ -1,13 +1,12 @@
 -- =========================================================================
 -- โรงเรียนซับบอนวิทยาคม: สคริปต์ฐานข้อมูล Supabase Database Schema (เวอร์ชันตัวย่อ)
--- std, usr, hol, att, pk8_pk9, exm, pk11, mis
+-- std, usr, hol, att, room_checks, pk8, pk9, exm, pk11, mis
 -- =========================================================================
 
 -- -------------------------------------------------------------
 -- ส่วนที่ 1: คำสั่งเปลี่ยนชื่อตารางเดิมเป็นตัวย่อทันที (ข้อมูลเดิมไม่หาย 100%)
 -- -------------------------------------------------------------
 ALTER TABLE IF EXISTS public.attendance RENAME TO att;
-ALTER TABLE IF EXISTS public.at_risk_tracking RENAME TO pk8_pk9;
 ALTER TABLE IF EXISTS public.exemptions RENAME TO exm;
 ALTER TABLE IF EXISTS public.holidays RENAME TO hol;
 ALTER TABLE IF EXISTS public.misconduct_logs RENAME TO mis;
@@ -73,30 +72,105 @@ CREATE INDEX IF NOT EXISTS idx_att_date ON public.att(date);
 CREATE INDEX IF NOT EXISTS idx_att_student ON public.att(student_id);
 CREATE INDEX IF NOT EXISTS idx_att_grade_room ON public.att(grade, room);
 
--- 5. ตารางติดตามกลุ่มเสี่ยง ป.ค.8 & ป.ค.9 (pk8_pk9)
-CREATE TABLE IF NOT EXISTS public.pk8_pk9 (
+-- 4.1 ตารางบันทึกสถานะการเช็คชื่อรายห้องเรียน (room_checks - รองรับกรณีมาครบ 100%)
+CREATE TABLE IF NOT EXISTS public.room_checks (
+    date TEXT NOT NULL,
+    grade TEXT NOT NULL,
+    room TEXT NOT NULL,
+    checked_by TEXT DEFAULT '',
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (date, grade, room)
+);
+
+CREATE INDEX IF NOT EXISTS idx_room_checks_date ON public.room_checks(date);
+CREATE INDEX IF NOT EXISTS idx_room_checks_grade_room ON public.room_checks(grade, room);
+
+-- 5. ตารางติดตามนักเรียนมาสาย ป.ค.8 (pk8)
+CREATE TABLE IF NOT EXISTS public.pk8 (
     student_id TEXT NOT NULL,
-    doc_type TEXT NOT NULL,
-    notice_count INTEGER DEFAULT 1,
+    notice_count INTEGER NOT NULL DEFAULT 1,
+    doc_date TEXT DEFAULT '',
     hr_name TEXT DEFAULT '',
     sa_name TEXT DEFAULT '',
     parent_name TEXT DEFAULT '',
-    doc_date TEXT DEFAULT '',
     reason TEXT DEFAULT '',
+    late_count INTEGER DEFAULT 0,
+    late_dates TEXT DEFAULT '',
     hr_sign TEXT DEFAULT '',
     sa_sign TEXT DEFAULT '',
     parent_sign TEXT DEFAULT '',
-    PRIMARY KEY (student_id, doc_type, notice_count)
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (student_id, notice_count)
 );
 
-CREATE INDEX IF NOT EXISTS idx_pk8_pk9_student ON public.pk8_pk9(student_id);
+CREATE INDEX IF NOT EXISTS idx_pk8_student ON public.pk8(student_id);
+
+-- 5.1 ตารางติดตามนักเรียนขาดเรียน ป.ค.9 (pk9)
+CREATE TABLE IF NOT EXISTS public.pk9 (
+    student_id TEXT NOT NULL,
+    notice_count INTEGER NOT NULL DEFAULT 1,
+    doc_date TEXT DEFAULT '',
+    hr_name TEXT DEFAULT '',
+    sa_name TEXT DEFAULT '',
+    parent_name TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    absent_count INTEGER DEFAULT 0,
+    absent_dates TEXT DEFAULT '',
+    hr_sign TEXT DEFAULT '',
+    sa_sign TEXT DEFAULT '',
+    parent_sign TEXT DEFAULT '',
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (student_id, notice_count)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pk9_student ON public.pk9(student_id);
+
+-- โอนย้ายข้อมูลเดิมจากตาราง pk8_pk9 (ถ้ามีอยู่เดิม) เข้าสู่ตารางแยก pk8 และ pk9 แล้วลบตาราง pk8_pk9 ทิ้งอัตโนมัติ
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'pk8_pk9') THEN
+        INSERT INTO public.pk8 (student_id, notice_count, hr_name, sa_name, parent_name, doc_date, reason, hr_sign, sa_sign, parent_sign)
+        SELECT 
+            student_id, COALESCE(notice_count, 1), COALESCE(hr_name, ''), COALESCE(sa_name, ''),
+            COALESCE(parent_name, ''), COALESCE(doc_date, ''), COALESCE(reason, ''),
+            COALESCE(hr_sign, ''), COALESCE(sa_sign, ''), COALESCE(parent_sign, '')
+        FROM public.pk8_pk9
+        WHERE doc_type LIKE '%8%' OR doc_type = 'ป.ค.8'
+        ON CONFLICT (student_id, notice_count) DO UPDATE SET
+            hr_name = EXCLUDED.hr_name, sa_name = EXCLUDED.sa_name, parent_name = EXCLUDED.parent_name,
+            doc_date = EXCLUDED.doc_date, reason = EXCLUDED.reason,
+            hr_sign = EXCLUDED.hr_sign, sa_sign = EXCLUDED.sa_sign, parent_sign = EXCLUDED.parent_sign;
+
+        INSERT INTO public.pk9 (student_id, notice_count, hr_name, sa_name, parent_name, doc_date, reason, hr_sign, sa_sign, parent_sign)
+        SELECT 
+            student_id, COALESCE(notice_count, 1), COALESCE(hr_name, ''), COALESCE(sa_name, ''),
+            COALESCE(parent_name, ''), COALESCE(doc_date, ''), COALESCE(reason, ''),
+            COALESCE(hr_sign, ''), COALESCE(sa_sign, ''), COALESCE(parent_sign, '')
+        FROM public.pk8_pk9
+        WHERE doc_type LIKE '%9%' OR doc_type = 'ป.ค.9'
+        ON CONFLICT (student_id, notice_count) DO UPDATE SET
+            hr_name = EXCLUDED.hr_name, sa_name = EXCLUDED.sa_name, parent_name = EXCLUDED.parent_name,
+            doc_date = EXCLUDED.doc_date, reason = EXCLUDED.reason,
+            hr_sign = EXCLUDED.hr_sign, sa_sign = EXCLUDED.sa_sign, parent_sign = EXCLUDED.parent_sign;
+
+        DROP TABLE IF EXISTS public.pk8_pk9;
+    END IF;
+END $$;
 
 -- 6. ตารางบันทึกการผ่อนผันนักเรียน (exm)
 CREATE TABLE IF NOT EXISTS public.exm (
-    student_id TEXT PRIMARY KEY,
-    type TEXT DEFAULT 'ทั้งหมด',
-    reason TEXT DEFAULT ''
+    student_id TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'ทั้งหมด',
+    reason TEXT DEFAULT '',
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (student_id, type)
 );
+
+CREATE INDEX IF NOT EXISTS idx_exm_student ON public.exm(student_id);
+CREATE INDEX IF NOT EXISTS idx_exm_type ON public.exm(type);
 
 -- 7. ตารางบันทึกการขออนุญาตออกนอกบริเวณ (pk11)
 CREATE TABLE IF NOT EXISTS public.pk11 (
@@ -233,7 +307,9 @@ ALTER TABLE public.std ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.usr ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.hol ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.att ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.pk8_pk9 ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.room_checks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pk8 ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pk9 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.exm ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pk11 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.mis ENABLE ROW LEVEL SECURITY;
@@ -260,9 +336,14 @@ DROP POLICY IF EXISTS "Allow public read-write for att" ON public.att;
 DROP POLICY IF EXISTS "Allow public read-write for attendance" ON public.att;
 CREATE POLICY "Allow public read-write for att" ON public.att FOR ALL USING (true) WITH CHECK (true);
 
-DROP POLICY IF EXISTS "Allow public read-write for pk8_pk9" ON public.pk8_pk9;
-DROP POLICY IF EXISTS "Allow public read-write for at_risk_tracking" ON public.pk8_pk9;
-CREATE POLICY "Allow public read-write for pk8_pk9" ON public.pk8_pk9 FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Allow public read-write for room_checks" ON public.room_checks;
+CREATE POLICY "Allow public read-write for room_checks" ON public.room_checks FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow public read-write for pk8" ON public.pk8;
+CREATE POLICY "Allow public read-write for pk8" ON public.pk8 FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow public read-write for pk9" ON public.pk9;
+CREATE POLICY "Allow public read-write for pk9" ON public.pk9 FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow public read-write for exm" ON public.exm;
 DROP POLICY IF EXISTS "Allow public read-write for exemptions" ON public.exm;
@@ -313,6 +394,10 @@ CREATE INDEX IF NOT EXISTS idx_app_data_module ON public.app_data(module);
 CREATE INDEX IF NOT EXISTS idx_app_data_date ON public.app_data(date);
 CREATE INDEX IF NOT EXISTS idx_app_data_student ON public.app_data(student_id);
 
+ALTER TABLE public.app_data ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Allow public read-write for app_data" ON public.app_data;
+CREATE POLICY "Allow public read-write for app_data" ON public.app_data FOR ALL USING (true) WITH CHECK (true);
+
 -- 15. ตารางครูที่ปรึกษาประจำชั้น/ห้อง (advisors)
 CREATE TABLE IF NOT EXISTS public.advisors (
     grade TEXT NOT NULL,
@@ -354,6 +439,8 @@ ON CONFLICT (year) DO NOTHING;
 -- 17. ตารางตั้งค่าระบบโรงเรียนและภาคเรียน (school_settings)
 CREATE TABLE IF NOT EXISTS public.school_settings (
     id TEXT PRIMARY KEY DEFAULT 'current',
+    school_name TEXT DEFAULT 'โรงเรียนซับบอนวิทยาคม',
+    work_group TEXT DEFAULT 'กลุ่มงานบริหารทั่วไป',
     academic_year TEXT DEFAULT '2569',
     current_term TEXT DEFAULT '1',
     term1_start DATE,
@@ -363,6 +450,9 @@ CREATE TABLE IF NOT EXISTS public.school_settings (
     auto_term BOOLEAN DEFAULT TRUE,
     updated_at TIMESTAMPTZ DEFAULT now()
 );
+
+ALTER TABLE public.school_settings ADD COLUMN IF NOT EXISTS school_name TEXT DEFAULT 'โรงเรียนซับบอนวิทยาคม';
+ALTER TABLE public.school_settings ADD COLUMN IF NOT EXISTS work_group TEXT DEFAULT 'กลุ่มงานบริหารทั่วไป';
 
 ALTER TABLE public.school_settings ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Allow public read-write for school_settings" ON public.school_settings;
@@ -376,5 +466,20 @@ ON CONFLICT (id) DO NOTHING;
 -- อัปเดตฟิลด์ใหม่สำหรับ 5ส. เขตบริการ (sw_leaf, sw_garb)
 ALTER TABLE public.evaluations ADD COLUMN IF NOT EXISTS sw_leaf INT DEFAULT 0;
 ALTER TABLE public.evaluations ADD COLUMN IF NOT EXISTS sw_garb INT DEFAULT 0;
+
+-- อัปเดตฟิลด์ใหม่สำหรับระบบสุขภาพจิต (Mental Health Evaluations)
+ALTER TABLE public.stress_eval ADD COLUMN IF NOT EXISTS depression_score INT DEFAULT 0;
+ALTER TABLE public.stress_eval ADD COLUMN IF NOT EXISTS depression_level TEXT DEFAULT 'ปกติ';
+ALTER TABLE public.stress_eval ADD COLUMN IF NOT EXISTS answers JSONB;
+ALTER TABLE public.stress_eval ADD COLUMN IF NOT EXISTS q14_risk BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.stress_eval ADD COLUMN IF NOT EXISTS recorder TEXT DEFAULT '';
+
+ALTER TABLE public.sdq_eval ADD COLUMN IF NOT EXISTS subscales JSONB;
+ALTER TABLE public.sdq_eval ADD COLUMN IF NOT EXISTS answers JSONB;
+ALTER TABLE public.sdq_eval ADD COLUMN IF NOT EXISTS recorder TEXT DEFAULT '';
+
+ALTER TABLE public.suicide_eval ADD COLUMN IF NOT EXISTS answers JSONB;
+ALTER TABLE public.suicide_eval ADD COLUMN IF NOT EXISTS recorder TEXT DEFAULT '';
+
 
 

@@ -184,22 +184,22 @@ function updateAcademicPinDots() {
 // ตรวจสอบรหัส PIN กับตาราง usr ใน Supabase
 window.verifyAcademicPin = async function(enteredPin) {
     const pinStr = String(enteredPin).trim();
+    let hasAuthorizedUsersInDb = false;
 
-    // 1. PIN 9999 Master Backup สำหรับแอดมิน
-    if (pinStr === "9999") {
-        return { valid: true, userName: "Admin (Master)", role: "ADMIN" };
-    }
-
-    // 2. ค้นหาในตาราง usr ของ Supabase
+    // 1. ค้นหาในตาราง usr ของ Supabase ก่อนเสมอ
     const db = getStudentsSupabase();
     if (db) {
         try {
             const { data, error } = await db.from('usr').select('name, pin, role, code');
             if (!error && data && data.length > 0) {
+                hasAuthorizedUsersInDb = data.some(u => {
+                    const r = String(u.role || "").toUpperCase();
+                    return r === 'ADMIN' || r === 'ACADEMIC' || r === 'วิชาการ' || r === 'ฝ่ายวิชาการ';
+                });
                 const matchedUser = data.find(u => String(u.pin || "").trim() === pinStr);
                 if (matchedUser) {
                     const roleUpper = String(matchedUser.role || "").toUpperCase();
-                    if (roleUpper === 'ADMIN' || roleUpper === 'ACADEMIC') {
+                    if (roleUpper === 'ADMIN' || roleUpper === 'ACADEMIC' || roleUpper === 'วิชาการ' || roleUpper === 'ฝ่ายวิชาการ') {
                         return {
                             valid: true,
                             userName: matchedUser.name,
@@ -218,6 +218,11 @@ window.verifyAcademicPin = async function(enteredPin) {
         } catch (e) {
             console.warn("verifyAcademicPin db error:", e);
         }
+    }
+
+    // 2. อนุญาตให้ใช้รหัส 9999 เฉพาะกรณีที่ฐานข้อมูลยังไม่มีบัญชี ADMIN/ACADEMIC เลยเท่านั้น
+    if (!hasAuthorizedUsersInDb && pinStr === "9999") {
+        return { valid: true, userName: "Admin (Setup)", role: "ADMIN" };
     }
 
     return { valid: false, reason: "INVALID_PIN" };

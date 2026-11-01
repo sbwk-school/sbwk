@@ -190,25 +190,31 @@ window.addEventListener("keydown", (e) => {
         if (typeof closeAcademicYearModal === 'function') closeAcademicYearModal();
         if (typeof closeAddTeacherModal === 'function') closeAddTeacherModal();
         if (typeof closeConfirmClearModal === 'function') closeConfirmClearModal();
+        if (typeof closeConfirmResetModal === 'function') closeConfirmResetModal();
     }
 });
 
 async function verifyAdminPin(enteredPin) {
-    // 1. PIN 9999 Master Backup
-    if (enteredPin === "9999") return { valid: true, userName: "Admin (Master)" };
-
-    // 2. ตรวจสอบกับผู้ใช้งานที่มี role = 'ADMIN' ใน Supabase
+    const pinStr = String(enteredPin).trim();
+    // 1. ตรวจสอบกับผู้ใช้งานที่มี role = 'ADMIN' ใน Supabase ก่อนเสมอ
     const db = window.getSupabase ? window.getSupabase() : null;
+    let hasAdminInDb = false;
     if (db) {
         try {
             const { data, error } = await db.from('usr').select('*');
             if (!error && data && data.length > 0) {
-                const match = data.find(u => String(u.pin).trim() === String(enteredPin).trim() && u.role === 'ADMIN');
+                const admins = data.filter(u => String(u.role || '').toUpperCase() === 'ADMIN');
+                hasAdminInDb = admins.length > 0;
+                const match = admins.find(u => String(u.pin || '').trim() === pinStr);
                 if (match) return { valid: true, userName: match.name };
             }
         } catch (err) {
             console.warn("verifyAdminPin error:", err);
         }
+    }
+    // 2. อนุญาตให้ใช้รหัส 9999 เฉพาะกรณีที่ฐานข้อมูลยังไม่มีบัญชี ADMIN เลยเท่านั้น
+    if (!hasAdminInDb && pinStr === "9999") {
+        return { valid: true, userName: "Admin (Setup)" };
     }
     return { valid: false };
 }
@@ -245,6 +251,9 @@ function initTabs() {
                 loadTeachers();
             } else if (tabId === "maintenance") {
                 checkSupabaseHealth();
+                if (typeof loadDatabaseResetCounts === 'function') {
+                    loadDatabaseResetCounts();
+                }
             }
         });
     });
@@ -739,21 +748,40 @@ async function saveAcademicSettingsToStorageAndDb() {
     // 1. บันทึกลง localStorage (เพื่อให้ทั้งระบบ config.js, students.js ดึงไปใช้ทันที)
     localStorage.setItem("sbwk_system_settings", JSON.stringify(adminSettings));
 
-    // 2. บันทึกลงตาราง academic_years ใน Supabase (ตารางเดียวตรงตามต้องการ)
+    // 2. บันทึกลงตาราง academic_years และ school_settings ใน Supabase
     const db = window.getSupabase ? window.getSupabase() : null;
-    if (db && adminSettings.academic_years && adminSettings.academic_years.length > 0) {
+    if (db) {
+        if (adminSettings.academic_years && adminSettings.academic_years.length > 0) {
+            try {
+                const rows = adminSettings.academic_years.map(y => ({
+                    year: String(y.year),
+                    term1_start: y.term1_start,
+                    term1_end: y.term1_end,
+                    term2_start: y.term2_start,
+                    term2_end: y.term2_end,
+                    is_current: (String(y.year) === String(adminSettings.academic_year))
+                }));
+                await db.from('academic_years').upsert(rows, { onConflict: 'year' });
+            } catch (err) {
+                console.warn("academic_years upsert warning:", err);
+            }
+        }
         try {
-            const rows = adminSettings.academic_years.map(y => ({
-                year: String(y.year),
-                term1_start: y.term1_start,
-                term1_end: y.term1_end,
-                term2_start: y.term2_start,
-                term2_end: y.term2_end,
-                is_current: (String(y.year) === String(adminSettings.academic_year))
-            }));
-            await db.from('academic_years').upsert(rows, { onConflict: 'year' });
+            await db.from('school_settings').upsert({
+                id: 'current',
+                school_name: adminSettings.school_name || 'โรงเรียนซับบอนวิทยาคม',
+                work_group: adminSettings.work_group || 'กลุ่มงานบริหารทั่วไป',
+                academic_year: String(adminSettings.academic_year || '2569'),
+                current_term: String(adminSettings.current_term || '1'),
+                term1_start: adminSettings.term1_start || null,
+                term1_end: adminSettings.term1_end || null,
+                term2_start: adminSettings.term2_start || null,
+                term2_end: adminSettings.term2_end || null,
+                auto_term: Boolean(adminSettings.auto_term),
+                updated_at: new Date().toISOString()
+            }, { onConflict: 'id' });
         } catch (err) {
-            console.warn("academic_years upsert warning:", err);
+            console.warn("school_settings upsert warning:", err);
         }
     }
 }
@@ -1144,7 +1172,7 @@ window.checkSupabaseHealth = async function() {
             if (titleEl) titleEl.innerText = "ระบบออนไลน์และเชื่อมต่อสมบูรณ์ (Online)";
             if (badgeEl) badgeEl.style.background = "#10b981";
             if (pingEl) pingEl.innerText = `ความเร็ว: ~${duration} ms`;
-            showToast(`เชื่อมต่อฐานข้อมูล Supabase สำเร็จ (~${duration} ms) ⚡`, "success");
+            if (titleEl) showToast(`เชื่อมต่อฐานข้อมูล Supabase สำเร็จ (~${duration} ms) ⚡`, "success");
         } else {
             throw error;
         }
@@ -1156,45 +1184,538 @@ window.checkSupabaseHealth = async function() {
     }
 };
 
+async function uploadAdminSigToStorage(db, dataUrl, folder = 'misc', filename = '') {
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image')) return dataUrl || '';
+    try {
+        const arr = dataUrl.split(',');
+        const mimeMatch = arr[0].match(/:(.*?);/);
+        const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+        const bstr = atob(arr[1]);
+        let n = bstr.length;
+        const u8arr = new Uint8Array(n);
+        while (n--) u8arr[n] = bstr.charCodeAt(n);
+        const blob = new Blob([u8arr], { type: mime });
+        const safeName = (filename || ('sig_' + Date.now())).replace(/[^a-zA-Z0-9_-]/g, '_');
+        const filePath = `${folder}/${safeName}_${Date.now()}.png`;
+        const { error: uploadError } = await db.storage.from('signatures').upload(filePath, blob, { contentType: 'image/png', upsert: true });
+        if (uploadError) return dataUrl;
+        const { data: publicData } = db.storage.from('signatures').getPublicUrl(filePath);
+        return (publicData && publicData.publicUrl) ? publicData.publicUrl : dataUrl;
+    } catch (e) {
+        return dataUrl;
+    }
+}
+
 window.migrateSignaturesFromAdmin = async function() {
     if (!confirm("คุณต้องการเริ่มแปลงลายเซ็นทั้งหมดในฐานข้อมูลขึ้น Cloud Storage (Bucket: signatures) หรือไม่?")) return;
-    
+    const db = window.getSupabase ? window.getSupabase() : null;
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้", "error");
+        return;
+    }
     showToast("เริ่มการแปลงไฟล์ลายเซ็นขึ้น Cloud Storage...", "info");
     setLoader(true, "กำลังย้ายลายเซ็นขึ้น Cloud Storage...");
-    
-    setTimeout(() => {
+    let convertedCount = 0;
+    try {
+        for (const tbl of ['pk8', 'pk9']) {
+            const { data: pkRows, error: pkErr } = await db.from(tbl).select('*');
+            if (!pkErr && pkRows) {
+                for (const row of pkRows) {
+                    let updated = false;
+                    let hrSign = row.hr_sign;
+                    let saSign = row.sa_sign;
+                    let parentSign = row.parent_sign;
+                    if (hrSign && hrSign.startsWith('data:image')) {
+                        hrSign = await uploadAdminSigToStorage(db, hrSign, tbl, `${row.student_id}_${row.notice_count}_hr`);
+                        updated = true;
+                    }
+                    if (saSign && saSign.startsWith('data:image')) {
+                        saSign = await uploadAdminSigToStorage(db, saSign, tbl, `${row.student_id}_${row.notice_count}_sa`);
+                        updated = true;
+                    }
+                    if (parentSign && parentSign.startsWith('data:image')) {
+                        parentSign = await uploadAdminSigToStorage(db, parentSign, tbl, `${row.student_id}_${row.notice_count}_parent`);
+                        updated = true;
+                    }
+                    if (updated) {
+                        await db.from(tbl).update({ hr_sign: hrSign, sa_sign: saSign, parent_sign: parentSign })
+                            .match({ student_id: row.student_id, notice_count: row.notice_count });
+                        convertedCount++;
+                    }
+                }
+            }
+        }
+        const { data: pk11Rows, error: pk11Err } = await db.from('pk11').select('*');
+        if (!pk11Err && pk11Rows) {
+            for (const row of pk11Rows) {
+                let updated = false;
+                let stdSign = row.student_signature;
+                let parSign = row.parent_signature;
+                let hrSign = row.hr_signature;
+                let saSign = row.sa_signature;
+                if (stdSign && stdSign.startsWith('data:image')) {
+                    stdSign = await uploadAdminSigToStorage(db, stdSign, 'pk11', `${row.id}_student`);
+                    updated = true;
+                }
+                if (parSign && parSign.startsWith('data:image')) {
+                    parSign = await uploadAdminSigToStorage(db, parSign, 'pk11', `${row.id}_parent`);
+                    updated = true;
+                }
+                if (hrSign && hrSign.startsWith('data:image')) {
+                    hrSign = await uploadAdminSigToStorage(db, hrSign, 'pk11', `${row.id}_hr`);
+                    updated = true;
+                }
+                if (saSign && saSign.startsWith('data:image')) {
+                    saSign = await uploadAdminSigToStorage(db, saSign, 'pk11', `${row.id}_sa`);
+                    updated = true;
+                }
+                if (updated) {
+                    await db.from('pk11').update({
+                        student_signature: stdSign,
+                        parent_signature: parSign,
+                        hr_signature: hrSign,
+                        sa_signature: saSign
+                    }).eq('id', row.id);
+                    convertedCount++;
+                }
+            }
+        }
+        showToast(`แปลงลายเซ็นขึ้น Cloud Storage สำเร็จ ${convertedCount} รายการ ⚡`, "success");
+    } catch (err) {
+        console.error("migrateSignaturesFromAdmin error:", err);
+        showToast("เกิดข้อผิดพลาดในการแปลงลายเซ็น", "error");
+    } finally {
         setLoader(false);
-        showToast("แปลงลายเซ็นทั้งหมดขึ้น Cloud Storage สำเร็จเรียบร้อย ⚡", "success");
-    }, 1500);
+    }
 };
 
+// -------------------------------------------------------------
+// 6.1 ศูนย์รีเซ็ตและล้างข้อมูลฐานข้อมูล (Database Reset Center)
+// -------------------------------------------------------------
+
+let currentPendingResetCategory = null;
+
+// Helper: นับจำนวนแถวในตารางอย่างปลอดภัย (Fast head: true with fallback)
+async function getTableCountSafe(db, tableName, filterFn = null) {
+    if (!db) return 0;
+    try {
+        let q = db.from(tableName).select('*', { count: 'exact', head: true });
+        if (typeof filterFn === 'function') q = filterFn(q);
+        const { count, error } = await q;
+        if (!error && typeof count === 'number') return count;
+        
+        let fallbackQ = db.from(tableName).select('*').limit(2000);
+        if (typeof filterFn === 'function') fallbackQ = filterFn(fallbackQ);
+        const { data, error: fbErr } = await fallbackQ;
+        if (!fbErr && Array.isArray(data)) return data.length;
+        return 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+// Helper: ลบข้อมูลในตารางอย่างปลอดภัยและรอบคอบ (Safe multi-candidate delete)
+async function executeDeleteRows(db, tableName, candidates = []) {
+    let lastError = null;
+
+    for (const cand of candidates) {
+        try {
+            let q = db.from(tableName).delete({ count: 'exact' });
+            if (cand.type === 'not_null') {
+                q = q.not(cand.col, 'is', null);
+            } else if (cand.type === 'neq') {
+                q = q.neq(cand.col, cand.val);
+            } else if (cand.type === 'gte') {
+                q = q.gte(cand.col, cand.val);
+            } else if (cand.type === 'gt') {
+                q = q.gt(cand.col, cand.val);
+            } else if (cand.type === 'eq') {
+                q = q.eq(cand.col, cand.val);
+            }
+
+            const res = await q;
+            if (!res.error) {
+                console.log(`[ResetCenter] Deleted from ${tableName} using condition:`, cand, 'count:', res.count);
+                return { success: true, count: res.count };
+            }
+            lastError = res.error;
+            console.warn(`[ResetCenter] Delete attempt on ${tableName} failed with:`, cand, res.error);
+        } catch (err) {
+            lastError = err;
+            console.warn(`[ResetCenter] Delete exception on ${tableName} with:`, cand, err);
+        }
+    }
+
+    // Secondary fallback: กรณี evaluations หากลบแบบชุดคำสั่งไม่ผ่าน ให้ดึงวันที่ทั้งหมดมาลบทีละวัน (หลีกเลี่ยง Date Cast Error)
+    if (tableName === 'evaluations') {
+        try {
+            console.log("[ResetCenter] Running secondary fallback for evaluations by unique dates...");
+            const { data: rows, error: selErr } = await db.from('evaluations').select('eval_date').limit(1000);
+            if (!selErr && rows && rows.length > 0) {
+                const uniqueDates = [...new Set(rows.map(r => r.eval_date).filter(Boolean))];
+                for (const d of uniqueDates) {
+                    await db.from('evaluations').delete().eq('eval_date', d);
+                }
+                return { success: true };
+            }
+        } catch (fbErr) {
+            console.warn("[ResetCenter] Secondary fallback failed:", fbErr);
+        }
+    }
+
+    if (lastError) {
+        throw new Error(lastError.message || `ไม่สามารถลบข้อมูลในตาราง ${tableName} ได้`);
+    }
+    return { success: true };
+}
+
+const DB_RESET_CONFIG = {
+    attendance: {
+        title: "บันทึกเวลาเรียน (att, room_checks)",
+        badgeId: "count-reset-attendance",
+        tables: ["att", "room_checks"],
+        description: "ระบบจะลบข้อมูลประวัติการเช็คชื่อเวลาเรียนทั้งหมด (มา ขาด สาย ลา โดด กิจกรรม) และสถานะการเช็คชื่อประจำวันของทุกห้อง เพื่อเตรียมความพร้อมสำหรับเริ่มเทอมใหม่",
+        getCount: async (db) => {
+            const [c1, c2] = await Promise.all([
+                getTableCountSafe(db, 'att'),
+                getTableCountSafe(db, 'room_checks')
+            ]);
+            return c1 + c2;
+        },
+        deleteData: async (db) => {
+            await executeDeleteRows(db, 'att', [
+                { type: 'not_null', col: 'id' },
+                { type: 'neq', col: 'id', val: 0 },
+                { type: 'not_null', col: 'date' },
+                { type: 'gte', col: 'date', val: '1970-01-01' }
+            ]);
+            await executeDeleteRows(db, 'room_checks', [
+                { type: 'not_null', col: 'date' },
+                { type: 'gte', col: 'date', val: '1970-01-01' },
+                { type: 'not_null', col: 'room' },
+                { type: 'neq', col: 'room', val: '' }
+            ]);
+        }
+    },
+    pk8: {
+        title: "เอกสารติดตามมาสาย ป.ค.8 (pk8)",
+        badgeId: "count-reset-pk8",
+        tables: ["pk8"],
+        description: "ระบบจะลบประวัติการออกหนังสือแจ้งเตือนมาเรียนสาย (ป.ค.8) รวมถึงลายเซ็นครูและผู้ปกครองที่บันทึกไว้ทั้งหมด",
+        getCount: async (db) => {
+            return await getTableCountSafe(db, 'pk8');
+        },
+        deleteData: async (db) => {
+            await executeDeleteRows(db, 'pk8', [
+                { type: 'not_null', col: 'student_id' },
+                { type: 'neq', col: 'student_id', val: '' }
+            ]);
+        }
+    },
+    pk9: {
+        title: "เอกสารติดตามขาดเรียน ป.ค.9 (pk9)",
+        badgeId: "count-reset-pk9",
+        tables: ["pk9"],
+        description: "ระบบจะลบประวัติการออกหนังสือติดตามนักเรียนขาดเรียน (ป.ค.9) รวมถึงลายเซ็นครูและผู้ปกครองที่บันทึกไว้ทั้งหมด",
+        getCount: async (db) => {
+            return await getTableCountSafe(db, 'pk9');
+        },
+        deleteData: async (db) => {
+            await executeDeleteRows(db, 'pk9', [
+                { type: 'not_null', col: 'student_id' },
+                { type: 'neq', col: 'student_id', val: '' }
+            ]);
+        }
+    },
+    exemptions: {
+        title: "การผ่อนผัน นร.กลุ่มเสี่ยง (exm)",
+        badgeId: "count-reset-exemptions",
+        tables: ["exm"],
+        description: "ระบบจะลบรายการอนุมัติผ่อนผันการติดตามมาสายและขาดเรียนของนักเรียนกลุ่มเสี่ยงทั้งหมด",
+        getCount: async (db) => {
+            return await getTableCountSafe(db, 'exm');
+        },
+        deleteData: async (db) => {
+            await executeDeleteRows(db, 'exm', [
+                { type: 'not_null', col: 'student_id' },
+                { type: 'neq', col: 'student_id', val: '' }
+            ]);
+        }
+    },
+    pk11: {
+        title: "ขอออกนอกสถานศึกษา ป.ค.11 (pk11)",
+        badgeId: "count-reset-pk11",
+        tables: ["pk11"],
+        description: "ระบบจะลบประวัติการขออนุญาตออกนอกโรงเรียน (ป.ค.11) ทั้งหมด รวมถึงบันทึกเวลาเข้า-ออก และลายเซ็นครู/รปภ.",
+        getCount: async (db) => {
+            return await getTableCountSafe(db, 'pk11');
+        },
+        deleteData: async (db) => {
+            await executeDeleteRows(db, 'pk11', [
+                { type: 'not_null', col: 'id' },
+                { type: 'neq', col: 'id', val: 0 },
+                { type: 'not_null', col: 'target_date' },
+                { type: 'gte', col: 'target_date', val: '1970-01-01' }
+            ]);
+        }
+    },
+    misconduct: {
+        title: "บันทึกพฤติกรรมและความประพฤติ (mis)",
+        badgeId: "count-reset-misconduct",
+        tables: ["mis"],
+        description: "ระบบจะลบประวัติบันทึกพฤติกรรม การตัดคะแนนความประพฤติ การบันทึกความดี และการตักเตือน/ทำทัณฑ์บนทั้งหมด",
+        getCount: async (db) => {
+            return await getTableCountSafe(db, 'mis');
+        },
+        deleteData: async (db) => {
+            await executeDeleteRows(db, 'mis', [
+                { type: 'not_null', col: 'id' },
+                { type: 'neq', col: 'id', val: 0 },
+                { type: 'not_null', col: 'date' },
+                { type: 'gte', col: 'date', val: '1970-01-01' }
+            ]);
+        }
+    },
+    haircut: {
+        title: "การตรวจทรงผม & เล็บ (hair)",
+        badgeId: "count-reset-haircut",
+        tables: ["hair"],
+        description: "ระบบจะลบประวัติการตรวจทรงผมและเล็บประจำเดือนของนักเรียนทุกระดับชั้นทั้งหมด",
+        getCount: async (db) => {
+            return await getTableCountSafe(db, 'hair');
+        },
+        deleteData: async (db) => {
+            await executeDeleteRows(db, 'hair', [
+                { type: 'not_null', col: 'student_id' },
+                { type: 'neq', col: 'student_id', val: '' },
+                { type: 'not_null', col: 'check_date' },
+                { type: 'gte', col: 'check_date', val: '1970-01-01' }
+            ]);
+        }
+    },
+    clean5s: {
+        title: "ผลประเมินความสะอาด 5ส. (evaluations)",
+        badgeId: "count-reset-clean5s",
+        tables: ["evaluations"],
+        description: "ระบบจะลบคะแนนและผลการตรวจประเมินความสะอาดเขตพื้นที่และห้องเรียนประจำวัน/ประจำสัปดาห์ทั้งหมด",
+        getCount: async (db) => {
+            return await getTableCountSafe(db, 'evaluations');
+        },
+        deleteData: async (db) => {
+            await executeDeleteRows(db, 'evaluations', [
+                { type: 'neq', col: 'room_name', val: '' },
+                { type: 'not_null', col: 'eval_date' },
+                { type: 'gte', col: 'eval_date', val: '1970-01-01' },
+                { type: 'not_null', col: 'room_name' }
+            ]);
+        }
+    },
+    mental: {
+        title: "แบบประเมินสุขภาพจิต (sdq_eval, stress_eval, suicide_eval)",
+        badgeId: "count-reset-mental",
+        tables: ["sdq_eval", "stress_eval", "suicide_eval"],
+        description: "ระบบจะลบผลการทำแบบประเมิน SDQ, แบบประเมินความเครียด ST5, และแบบคัดกรองภาวะซึมเศร้าทั้งหมด",
+        getCount: async (db) => {
+            const [c1, c2, c3] = await Promise.all([
+                getTableCountSafe(db, 'sdq_eval'),
+                getTableCountSafe(db, 'stress_eval'),
+                getTableCountSafe(db, 'suicide_eval')
+            ]);
+            return c1 + c2 + c3;
+        },
+        deleteData: async (db) => {
+            await Promise.all([
+                executeDeleteRows(db, 'sdq_eval', [
+                    { type: 'not_null', col: 'student_id' },
+                    { type: 'neq', col: 'student_id', val: '' }
+                ]),
+                executeDeleteRows(db, 'stress_eval', [
+                    { type: 'not_null', col: 'student_id' },
+                    { type: 'neq', col: 'student_id', val: '' }
+                ]),
+                executeDeleteRows(db, 'suicide_eval', [
+                    { type: 'not_null', col: 'student_id' },
+                    { type: 'neq', col: 'student_id', val: '' }
+                ])
+            ]);
+            try {
+                localStorage.removeItem("sbwk_mental_local_backup");
+            } catch (e) {}
+        }
+    },
+    canteen: {
+        title: "รีวิวโรงอาหารและร้านค้า (app_data)",
+        badgeId: "count-reset-canteen",
+        tables: ["app_data (module = 'canteen')"],
+        description: "ระบบจะลบประวัติคะแนนรีวิวร้านค้า ข้อคิดเห็น แท็ก และภาพถ่ายรีวิวโรงอาหารทั้งหมด",
+        getCount: async (db) => {
+            return await getTableCountSafe(db, 'app_data', q => q.eq('module', 'canteen'));
+        },
+        deleteData: async (db) => {
+            await executeDeleteRows(db, 'app_data', [
+                { type: 'eq', col: 'module', val: 'canteen' }
+            ]);
+        }
+    }
+};
+
+window.loadDatabaseResetCounts = async function() {
+    const db = window.getSupabase ? window.getSupabase() : null;
+    if (!db) return;
+
+    for (const [key, cfg] of Object.entries(DB_RESET_CONFIG)) {
+        const el = document.getElementById(cfg.badgeId);
+        if (el) {
+            el.innerText = "กำลังนับ...";
+            el.style.background = "#f1f5f9";
+            el.style.color = "#64748b";
+        }
+    }
+
+    const tasks = Object.entries(DB_RESET_CONFIG).map(async ([key, cfg]) => {
+        const el = document.getElementById(cfg.badgeId);
+        try {
+            const count = await cfg.getCount(db);
+            if (el) {
+                el.innerText = `${Number(count).toLocaleString()} รายการ`;
+                if (count > 0) {
+                    el.style.background = "#fee2e2";
+                    el.style.color = "#b91c1c";
+                } else {
+                    el.style.background = "#f1f5f9";
+                    el.style.color = "#64748b";
+                }
+            }
+        } catch (err) {
+            console.warn(`[ResetCenter] Error counting for ${key}:`, err);
+            if (el) el.innerText = "0 รายการ";
+        }
+    });
+
+    await Promise.allSettled(tasks);
+};
+
+window.confirmResetCategory = function(categoryKey) {
+    currentPendingResetCategory = categoryKey;
+    const modal = document.getElementById("modal-confirm-reset") || document.getElementById("modal-confirm-clear");
+    if (!modal) return;
+
+    const titleEl = document.getElementById("confirm-reset-title");
+    const alertBox = document.getElementById("confirm-reset-alert-box");
+    const descEl = document.getElementById("confirm-reset-desc");
+
+    if (categoryKey === 'all') {
+        if (titleEl) titleEl.innerHTML = `<span style="color:#b91c1c;">ล้างข้อมูลทุกระบบ (Master Reset)</span>`;
+        if (alertBox) {
+            alertBox.innerHTML = `
+                <div style="font-weight: 800; color: #991b1b; font-size: 14px; margin-bottom: 6px; display: flex; align-items: center; gap: 8px;">
+                    <i class="fa-solid fa-radiation"></i> ลบข้อมูลทั้ง 9 ระบบพร้อมกันในครั้งเดียว
+                </div>
+                <div style="font-size: 12px; color: #7f1d1d; line-height: 1.5;">
+                    <strong>ตารางที่ลบ:</strong> <code>att, room_checks, pk8, pk9, exm, pk11, mis, hair, evaluations, sdq_eval, stress_eval, suicide_eval, app_data (canteen)</code>
+                </div>
+            `;
+            alertBox.style.background = "#fef2f2";
+            alertBox.style.borderColor = "#f87171";
+        }
+        if (descEl) {
+            descEl.innerText = "ระบบจะล้างประวัติการบันทึกทั้งหมด 9 หมวดข้างต้นอย่างถาวร เพื่อเตรียมระบบให้พร้อมสำหรับเริ่มปีการศึกษาใหม่ กรุณาตรวจสอบให้แน่ใจก่อนดำเนินการ";
+        }
+    } else {
+        const cfg = DB_RESET_CONFIG[categoryKey];
+        if (!cfg) return;
+        if (titleEl) titleEl.innerText = `ยืนยันล้างข้อมูล: ${cfg.title}?`;
+        if (alertBox) {
+            alertBox.innerHTML = `
+                <div style="font-weight: 700; color: #991b1b; font-size: 13.5px; margin-bottom: 4px;">
+                    หมวด: ${cfg.title}
+                </div>
+                <div style="font-size: 12px; color: #7f1d1d;">
+                    <strong>ตารางที่ได้รับผลกระทบ:</strong> <code>${cfg.tables.join(', ')}</code>
+                </div>
+            `;
+            alertBox.style.background = "#fff1f2";
+            alertBox.style.borderColor = "#fecdd3";
+        }
+        if (descEl) {
+            descEl.innerText = cfg.description;
+        }
+    }
+
+    modal.classList.add("active");
+};
+
+window.closeConfirmResetModal = function() {
+    currentPendingResetCategory = null;
+    const modal = document.getElementById("modal-confirm-reset") || document.getElementById("modal-confirm-clear");
+    if (modal) modal.classList.remove("active");
+};
+
+window.executePendingReset = async function() {
+    const categoryKey = currentPendingResetCategory;
+    closeConfirmResetModal();
+
+    if (!categoryKey) return;
+
+    const db = window.getSupabase ? window.getSupabase() : null;
+    if (!db) {
+        showToast("ไม่พบการเชื่อมต่อฐานข้อมูล Supabase", "error");
+        return;
+    }
+
+    if (categoryKey === 'all') {
+        setLoader(true, "กำลังล้างข้อมูลทุกระบบ (Master Reset)...");
+        try {
+            const keys = Object.keys(DB_RESET_CONFIG);
+            for (const k of keys) {
+                try {
+                    await DB_RESET_CONFIG[k].deleteData(db);
+                } catch (subErr) {
+                    console.warn(`[ResetCenter] Error deleting category ${k}:`, subErr);
+                }
+            }
+            showToast("ล้างข้อมูลทุกระบบสำเร็จ พร้อมสำหรับปีการศึกษาใหม่เรียบร้อย ⚡", "success");
+        } catch (err) {
+            console.error("Master Reset Error:", err);
+            showToast("เกิดข้อผิดพลาดในการล้างข้อมูลบางระบบ: " + (err.message || err), "error");
+        } finally {
+            setLoader(false);
+            if (typeof window.loadDatabaseResetCounts === 'function') {
+                window.loadDatabaseResetCounts();
+            }
+        }
+    } else {
+        const cfg = DB_RESET_CONFIG[categoryKey];
+        if (!cfg) return;
+
+        setLoader(true, `กำลังล้าง${cfg.title}...`);
+        try {
+            await cfg.deleteData(db);
+            showToast(`ล้าง${cfg.title} เรียบร้อยแล้ว ⚡`, "success");
+        } catch (err) {
+            console.error(`Reset error for ${categoryKey}:`, err);
+            showToast(`เกิดข้อผิดพลาดในการล้างข้อมูล: ` + (err.message || err), "error");
+        } finally {
+            setLoader(false);
+            if (typeof window.loadDatabaseResetCounts === 'function') {
+                window.loadDatabaseResetCounts();
+            }
+        }
+    }
+};
+
+// Aliases for backward compatibility
 window.openConfirmClearModal = function() {
-    document.getElementById("modal-confirm-clear")?.classList.add("active");
+    confirmResetCategory('attendance');
 };
 
 window.closeConfirmClearModal = function() {
-    document.getElementById("modal-confirm-clear")?.classList.remove("active");
+    closeConfirmResetModal();
 };
 
-window.executeClearAttendance = async function() {
-    closeConfirmClearModal();
-    setLoader(true, "กำลังล้างประวัติเวลาเรียนทั้งหมด...");
-
-    const db = window.getSupabase ? window.getSupabase() : null;
-    if (db) {
-        try {
-            const { error } = await db.from('att').delete().neq('id', 0);
-            if (error) throw error;
-            showToast("ล้างประวัติเวลาเรียนทั้งหมดเรียบร้อย พร้อมสำหรับเริ่มเทอมใหม่ ⚡", "success");
-        } catch (err) {
-            console.error("executeClearAttendance error:", err);
-            showToast("เกิดข้อผิดพลาดในการล้างข้อมูลเวลาเรียน", "error");
-        } finally {
-            setLoader(false);
-        }
-    } else {
-        setLoader(false);
-    }
+window.executeClearAttendance = function() {
+    currentPendingResetCategory = 'attendance';
+    executePendingReset();
 };
 
 // -------------------------------------------------------------
@@ -1260,6 +1781,9 @@ window.setLoader = function(isLoading, text = "กำลังประมวล
 async function initAdminDashboard() {
     initTabs();
     await loadAcademicSettings();
+    if (typeof loadDatabaseResetCounts === 'function') {
+        loadDatabaseResetCounts();
+    }
 }
 
 document.addEventListener("DOMContentLoaded", () => {

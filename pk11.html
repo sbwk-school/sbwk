@@ -34,16 +34,19 @@
             top: 0;
             left: 0;
             right: 0;
-            height: 68px;
-            background: rgba(255, 255, 255, 0.94);
+            height: 64px;
+            background: rgba(255, 255, 255, 0.95);
             backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
             border-bottom: 1px solid var(--border-color, #e2e8f0);
             display: flex;
             align-items: center;
             justify-content: space-between;
-            padding: 0 20px;
+            padding: 0 18px;
             z-index: 1000;
             box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+            gap: 10px;
+            box-sizing: border-box;
         }
 
         .pk11-nav-brand {
@@ -51,43 +54,77 @@
             align-items: center;
             gap: 12px;
             text-decoration: none;
+            min-width: 0;
+            flex: 1;
         }
 
         .pk11-nav-logo {
-            width: 40px;
-            height: 40px;
+            width: 38px;
+            height: 38px;
             object-fit: contain;
+            flex-shrink: 0;
+        }
+
+        .pk11-nav-title {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            overflow: hidden;
         }
 
         .pk11-nav-title h3 {
             margin: 0;
-            font-size: 15px;
+            font-size: 14.5px;
             font-weight: 700;
             color: var(--text-main, #1e293b);
             display: flex;
             align-items: center;
             gap: 6px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .pk11-nav-title h3 i {
+            flex-shrink: 0;
         }
 
         .pk11-nav-title p {
             margin: 0;
             font-size: 11px;
             color: var(--text-muted, #64748b);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .pk11-nav-title-short,
+        .pk11-nav-sub-short {
+            display: none;
+        }
+
+        .pk11-nav-actions {
+            display: flex;
+            align-items: center;
+            flex-shrink: 0;
         }
 
         .nav-back-btn {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
-            padding: 8px 16px;
-            border-radius: 12px;
+            gap: 6px;
+            padding: 7px 14px;
+            border-radius: 10px;
             background: #f1f5f9;
             color: #475569;
             text-decoration: none;
-            font-size: 13px;
-            font-weight: 700;
+            font-size: 12.5px;
+            font-weight: 600;
             border: 1px solid #e2e8f0;
             transition: all 0.2s;
+            white-space: nowrap;
+            flex-shrink: 0;
         }
 
         .nav-back-btn:hover {
@@ -95,8 +132,12 @@
             color: #1e293b;
         }
 
+        .nav-back-text-short {
+            display: none;
+        }
+
         .pk11-main-wrapper {
-            margin-top: 68px;
+            margin-top: 64px;
             padding: 24px;
             max-width: 1200px;
             margin-left: auto;
@@ -119,6 +160,8 @@
             height: 3px;
             background: #e2e8f0;
             z-index: 1;
+            border-radius: 4px;
+            overflow: hidden;
         }
 
         .step-item {
@@ -141,7 +184,7 @@
             justify-content: center;
             font-weight: bold;
             margin-bottom: 8px;
-            transition: all 0.3s;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
         }
 
         .step-item .step-title {
@@ -154,7 +197,8 @@
         .step-item.active .step-circle {
             background: var(--color-primary, #4f46e5);
             color: white;
-            box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.2);
+            box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.25);
+            transform: scale(1.08);
         }
 
         .step-item.active .step-title {
@@ -165,10 +209,24 @@
         .step-item.completed .step-circle {
             background: #10b981;
             color: white;
+            box-shadow: 0 2px 6px rgba(16, 185, 129, 0.3);
         }
 
         .step-item.completed .step-title {
-            color: #10b981;
+            color: #059669;
+            font-weight: 600;
+        }
+
+        .step-item.completed.active .step-circle {
+            background: #10b981;
+            color: white;
+            box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.3);
+            transform: scale(1.08);
+        }
+
+        .step-item.completed.active .step-title {
+            color: #059669;
+            font-weight: 700;
         }
 
         .searchable-select-container {
@@ -214,6 +272,149 @@
             display: none !important;
         }
 
+        .pk11-form-grid-2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            margin-bottom: 15px;
+        }
+
+        /* Responsive Media Queries */
+        @media (max-width: 640px) {
+            .pk11-navbar {
+                height: 56px;
+                padding: 0 10px;
+                gap: 8px;
+            }
+
+            .pk11-main-wrapper {
+                margin-top: 56px;
+                padding: 14px 10px;
+            }
+
+            .pk11-nav-brand {
+                gap: 8px;
+            }
+
+            .pk11-nav-logo {
+                width: 32px;
+                height: 32px;
+            }
+
+            .pk11-nav-title h3 {
+                font-size: 12.5px;
+                gap: 5px;
+            }
+
+            .pk11-nav-title p {
+                font-size: 9.5px;
+            }
+
+            .pk11-nav-sub-full {
+                display: none;
+            }
+
+            .pk11-nav-sub-short {
+                display: inline;
+            }
+
+            .nav-back-btn {
+                padding: 6px 10px;
+                font-size: 11.5px;
+                border-radius: 8px;
+                gap: 4px;
+            }
+
+            .nav-back-text-full {
+                display: none;
+            }
+
+            .nav-back-text-short {
+                display: inline;
+            }
+
+            .view-header {
+                flex-direction: column !important;
+                align-items: stretch !important;
+                gap: 12px !important;
+            }
+
+            .view-header h1 {
+                font-size: 1.2rem !important;
+            }
+
+            .view-header button {
+                width: 100% !important;
+                justify-content: center !important;
+            }
+
+            #pk11-wizard-container {
+                padding: 16px 12px !important;
+                border-radius: 12px !important;
+            }
+
+            .btn-close-wizard {
+                top: 12px !important;
+                right: 12px !important;
+                padding: 4px 10px !important;
+                font-size: 11px !important;
+            }
+
+            .stepper-header {
+                margin-top: 25px;
+                margin-bottom: 20px;
+            }
+
+            .stepper-line {
+                top: 13px;
+            }
+
+            .step-item .step-circle {
+                width: 26px;
+                height: 26px;
+                font-size: 12px;
+                margin-bottom: 4px;
+            }
+
+            .step-item .step-title {
+                font-size: 10px;
+                text-align: center;
+            }
+
+            .pk11-form-grid-2 {
+                grid-template-columns: 1fr !important;
+                gap: 12px !important;
+            }
+        }
+
+        @media (max-width: 400px) {
+            .pk11-navbar {
+                padding: 0 8px;
+                gap: 6px;
+            }
+
+            .pk11-nav-logo {
+                width: 28px;
+                height: 28px;
+            }
+
+            .pk11-nav-title-full {
+                display: none;
+            }
+
+            .pk11-nav-title-short {
+                display: inline;
+            }
+
+            .pk11-nav-title h3 {
+                font-size: 11.5px;
+            }
+
+            .step-item .step-title {
+                font-size: 9px;
+            }
+        }
+
         /* Loading Spinner */
         #app-loader {
             position: fixed;
@@ -239,14 +440,22 @@
         <a href="index.html" class="pk11-nav-brand">
             <img src="logo.png" alt="Logo" class="pk11-nav-logo">
             <div class="pk11-nav-title">
-                <h3><i class="fa-solid fa-door-open" style="color: #10b981;"></i> ขออนุญาตออกนอกบริเวณ (ป.ค. 11)</h3>
-                <p>งานกิจการนักเรียน โรงเรียนซับบอนวิทยาคม</p>
+                <h3>
+                    <i class="fa-solid fa-door-open" style="color: #10b981;"></i>
+                    <span class="pk11-nav-title-full">ขออนุญาตออกนอกบริเวณ (ป.ค. 11)</span>
+                    <span class="pk11-nav-title-short">ออกนอกบริเวณ (ป.ค. 11)</span>
+                </h3>
+                <p>
+                    <span class="pk11-nav-sub-full">งานกิจการนักเรียน โรงเรียนซับบอนวิทยาคม</span>
+                    <span class="pk11-nav-sub-short">รร.ซับบอนวิทยาคม</span>
+                </p>
             </div>
         </a>
-        <div style="display: flex; align-items: center; gap: 10px;">
-            <a href="index.html" class="nav-back-btn">
+        <div class="pk11-nav-actions">
+            <a href="index.html" class="nav-back-btn" title="กลับระบบหลัก">
                 <i class="fa-solid fa-arrow-left"></i>
-                <span>กลับระบบหลัก</span>
+                <span class="nav-back-text-full">กลับระบบหลัก</span>
+                <span class="nav-back-text-short">กลับ</span>
             </a>
         </div>
     </header>
@@ -288,13 +497,15 @@
         <!-- PK11 Wizard View (Hidden by default) -->
         <div id="pk11-wizard-container" style="display: none; background: white; border-radius: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.06); padding: 24px; margin-top: 10px; position: relative;">
             <!-- Close Button -->
-            <button class="btn btn-secondary" onclick="closePk11Wizard()" style="position: absolute; top: 18px; right: 18px; padding: 6px 14px; border-radius: 8px; font-size: 13px; z-index: 10; display: flex; align-items: center; gap: 6px; color: #64748b;">
+            <button class="btn btn-secondary btn-close-wizard" onclick="closePk11Wizard()" style="position: absolute; top: 18px; right: 18px; padding: 6px 14px; border-radius: 8px; font-size: 13px; z-index: 10; display: flex; align-items: center; gap: 6px; color: #64748b;">
                 <i class="fa-solid fa-xmark"></i> ปิดหน้านี้
             </button>
             
             <!-- Stepper Header -->
             <div class="stepper-header">
-                <div class="stepper-line"></div>
+                <div class="stepper-line">
+                    <div id="pk11-stepper-progress" style="height: 100%; width: 0%; background: #10b981; border-radius: 4px; transition: width 0.3s ease;"></div>
+                </div>
                 
                 <div class="step-item active" id="pk11-nav-step-1" onclick="goToPk11Step(1)">
                     <div class="step-circle">1</div>
@@ -328,8 +539,9 @@
                 </div>
                 <div id="pk11-student-display" class="selected-student-badge hidden" style="margin-bottom: 15px;">
                     <span>นักเรียนที่เลือก: </span><strong id="pk11-student-name-display">-</strong>
+                    <i class="fa-solid fa-times" onclick="clearStudentSelection()" style="cursor: pointer; margin-left: 8px; color: #ef4444;" title="ลบการเลือก"></i>
                 </div>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 15px;">
+                <div class="pk11-form-grid-2">
                     <div class="form-group">
                         <label>วันที่ขออนุญาต</label>
                         <input type="date" id="pk11-date" class="form-control">
@@ -374,7 +586,7 @@
                     <label>ชื่อ-นามสกุล ผู้ปกครองที่มาด้วย</label>
                     <input type="text" id="pk11-parent-name" class="form-control" placeholder="นาย/นาง/นางสาว ...">
                 </div>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 15px;">
+                <div class="pk11-form-grid-2">
                     <div class="form-group">
                         <label>ความเกี่ยวข้องเป็น</label>
                         <input type="text" id="pk11-relation" class="form-control" placeholder="เช่น บิดา, มารดา, ปู่, ย่า">
@@ -402,7 +614,8 @@
                 <div class="form-group" style="margin-bottom: 15px;">
                     <label>เลือกครูที่ปรึกษา</label>
                     <div class="searchable-select-container" style="position: relative;">
-                        <input type="text" id="pk11-hr-search" class="form-control" placeholder="พิมพ์ชื่อครูเพื่อค้นหา..." autocomplete="off">
+                        <input type="text" id="pk11-hr-search" class="form-control" placeholder="คลิกเพื่อเลือกครู หรือพิมพ์ค้นหา..." autocomplete="off" style="padding-right: 36px; cursor: pointer;">
+                        <i class="fa-solid fa-chevron-down" style="position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: #94a3b8; pointer-events: none; font-size: 13px;"></i>
                         <input type="hidden" id="pk11-hr-select">
                         <div id="pk11-hr-dropdown" class="search-results-dropdown"></div>
                     </div>
@@ -440,7 +653,8 @@
                 <div class="form-group" style="margin-bottom: 15px;">
                     <label>เลือกหัวหน้ากิจการนักเรียน</label>
                     <div class="searchable-select-container" style="position: relative;">
-                        <input type="text" id="pk11-sa-search" class="form-control" placeholder="พิมพ์ชื่อครูเพื่อค้นหา..." autocomplete="off">
+                        <input type="text" id="pk11-sa-search" class="form-control" placeholder="คลิกเพื่อเลือกครู หรือพิมพ์ค้นหา..." autocomplete="off" style="padding-right: 36px; cursor: pointer;">
+                        <i class="fa-solid fa-chevron-down" style="position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: #94a3b8; pointer-events: none; font-size: 13px;"></i>
                         <input type="hidden" id="pk11-sa-select">
                         <div id="pk11-sa-dropdown" class="search-results-dropdown"></div>
                     </div>
@@ -570,6 +784,6 @@
     <!-- Custom Frontend JavaScript -->
     <script src="config.js?v=sbwk_clean" charset="utf-8"></script>
     <script src="documents.js?v=sbwk_clean" charset="utf-8"></script>
-    <script src="pk11.js?v=sbwk_clean" charset="utf-8"></script>
+    <script src="pk11.js?v=sbwk_v12" charset="utf-8"></script>
 </body>
 </html>

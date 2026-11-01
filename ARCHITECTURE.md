@@ -20,14 +20,16 @@
 
 | หน้าเว็บ (HTML) | สคริปต์ควบคุม (JS) | หน้าที่รับผิดชอบ | ตารางที่เกี่ยวข้องใน Supabase |
 | :--- | :--- | :--- | :--- |
-| **`index.html`** | [`app.js`](file:///d:/AI/sbwk-main/app.js) | เช็คชื่อหน้าเสาธง, แดชบอร์ดสถิติ, ติดตามนักเรียนกลุ่มเสี่ยง (ป.ค.8/9), ผ่อนผัน | `att`, `pk8_pk9`, `exm`, `std`, `usr`, `hol` |
+| **`index.html`** | [`app.js`](file:///d:/AI/sbwk-main/app.js) | เช็คชื่อหน้าเสาธง, แดชบอร์ดสถิติ, ติดตามนักเรียนกลุ่มเสี่ยง (ป.ค.8/9), ผ่อนผัน | `att`, `room_checks`, `pk8`, `pk9`, `exm`, `std`, `usr`, `hol` |
 | **`haircut.html`** | [`haircut.js`](file:///d:/AI/sbwk-main/haircut.js) | ตรวจระเบียบทรงผม, สวิตช์ Zero-Delay, ซิงค์สด Realtime, ตัวกรองชั้น/ห้อง/เพศ | `hair`, `std` |
 | **`mental.html`** | [`mental.js`](file:///d:/AI/sbwk-main/mental.js) | แบบประเมินสุขภาพจิต (หมวด 1 เครียด/ซึมเศร้า, หมวด 2 SDQ, หมวด 3 เสี่ยงทำร้ายตนเอง 8Q), แดชบอร์ดรายงานผล | `stress_eval`, `sdq_eval`, `suicide_eval`, `std` |
 | **`pk11.html`** | [`pk11.js`](file:///d:/AI/sbwk-main/pk11.js) | ขออนุญาตออกนอกบริเวณโรงเรียน (ป.ค. 11), กระดานเซ็นชื่อ, ส่งออก PDF | `pk11`, `std`, `usr` |
 | **`misconduct.html`** | [`misconduct.js`](file:///d:/AI/sbwk-main/misconduct.js) | บันทึกพฤติกรรมนักเรียน, ตัดคะแนน, หักล้างพฤติกรรม, ยืนยันรหัส PIN ครู | `mis`, `std`, `usr` |
 | **`clean5s.html`** | [`clean5s.js`](file:///d:/AI/sbwk-main/clean5s.js) | ประเมินความสะอาด 5ส., คำนวณเกรดเฉลี่ย, ส่งออกภาพรายงาน | `evaluations`, `std`, `usr` |
-| **`canteen.html`** | [`canteen.js`](file:///d:/AI/sbwk-main/canteen.js) | ระบบประเมินและรีวิวร้านค้าในโรงอาหาร | `app_data` (module: canteen) |
-| **`students.html`** | [`students.js`](file:///d:/AI/sbwk-main/students.js) | ทะเบียนนักเรียน (ตารางแก้ไขเลียนแบบ Sheet, ปุ่มแก้ไขใหญ่ Sheet Mode, แก้ไขรายคน, ปุ่ม เข้า/ออก หน้าสุด, พิมพ์ PDF) | `std` |
+| **`canteen.html`** | [`canteen.js`](file:///d:/AI/sbwk-main/canteen.js) | ระบบประเมินและรีวิวร้านค้าในโรงอาหาร | `app_data` (module: canteen), `std` |
+| **`students.html`** | [`students.js`](file:///d:/AI/sbwk-main/students.js) | ทะเบียนนักเรียน (ตารางแก้ไขเลียนแบบ Sheet, ปุ่มแก้ไขใหญ่ Sheet Mode, แก้ไขรายคน, ปุ่ม เข้า/ออก หน้าสุด, พิมพ์ PDF) | `std`, `advisors`, `academic_years`, `usr` |
+| **`at-risk.html`** | [`at-risk.js`](file:///d:/AI/sbwk-main/at-risk.js) | ระบบติดตามนักเรียนกลุ่มเสี่ยง (ป.ค.8 มาสาย / ป.ค.9 ขาดเรียน) และการผ่อนผัน | `att`, `pk8`, `pk9`, `exm`, `std`, `usr` |
+| **`admin.html`** | [`admin.js`](file:///d:/AI/sbwk-main/admin.js) | ศูนย์ควบคุมผู้ดูแลระบบ (ตั้งค่าปีการศึกษา/ภาคเรียน, วันหยุด, บัญชีครู/รหัส PIN, จัดการฐานข้อมูล) | `academic_years`, `school_settings`, `hol`, `usr`, `att`, `room_checks` |
 
 ---
 
@@ -51,7 +53,7 @@ graph TD
         MIS["mis (ประวัติความประพฤติ & ตัดคะแนน)"]
         CLEAN["evaluations (คะแนนประเมิน 5ส.)"]
         CANTEEN["app_data (รีวิวโรงอาหาร)"]
-        TRACK["pk8_pk9 (บันทึกลายเซ็นติดตามกลุ่มเสี่ยง)"]
+        TRACK["pk8 / pk9 (บันทึกติดตามมาสาย ป.ค.8 และขาดเรียน ป.ค.9)"]
         EXM["exm (ข้อมูลนักเรียนที่ได้รับการผ่อนผัน)"]
     end
 

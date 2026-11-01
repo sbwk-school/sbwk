@@ -80,14 +80,20 @@
         const db = getDb();
         if (!db) return;
         try {
-            const { data } = await db.from('std').select('student_id, full_name, grade, room');
+            const { data } = await db.from('std').select('student_id, full_name, grade, room, no, status');
             if (data && data.length > 0) {
-                window.students = data.map(s => ({
-                    studentId: s.student_id,
-                    fullName: s.full_name,
-                    grade: s.grade,
-                    room: s.room
-                }));
+                window.students = data
+                    .filter(s => String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99)
+                    .map(s => {
+                        const rawG = String(s.grade || '').trim();
+                        const cleanG = rawG.startsWith('ม.') ? rawG : (rawG ? `ม.${rawG}` : '');
+                        return {
+                            studentId: String(s.student_id).trim(),
+                            fullName: s.full_name,
+                            grade: cleanG,
+                            room: String(s.room || '').trim()
+                        };
+                    });
             }
         } catch (e) {
             console.warn("Could not load students for search:", e);
@@ -507,12 +513,14 @@
             return;
         }
 
-        dropdown.innerHTML = matches.map(s => `
+        dropdown.innerHTML = matches.map(s => {
+            const gDisp = String(s.grade || '').trim().startsWith('ม.') ? String(s.grade).trim() : `ม.${s.grade}`;
+            return `
             <div onclick="window.selectCanteenStudent('${s.studentId}')" style="padding: 8px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9; font-size: 13px;">
                 <strong>${escapeHtml(s.fullName)}</strong> 
-                <span style="color: #64748b; font-size: 12px;">(ม.${s.grade}/${s.room} รหัส ${s.studentId})</span>
+                <span style="color: #64748b; font-size: 12px;">(${gDisp}/${s.room} รหัส ${s.studentId})</span>
             </div>
-        `).join('');
+        `}).join('');
         dropdown.style.display = "block";
     };
 
@@ -524,10 +532,11 @@
             const s = students.find(x => x.studentId === studentId);
             if (s) {
                 canteenSelectedStudent = s;
+                const gDisp = String(s.grade || '').trim().startsWith('ม.') ? String(s.grade).trim() : `ม.${s.grade}`;
                 const badge = document.getElementById("canteen-selected-student-badge");
                 const text = document.getElementById("canteen-selected-student-text");
                 const search = document.getElementById("canteen-form-student-search");
-                if (text) text.innerText = `${s.fullName} (ม.${s.grade}/${s.room})`;
+                if (text) text.innerText = `${s.fullName} (${gDisp}/${s.room})`;
                 if (badge) badge.style.display = "block";
                 if (search) search.value = s.fullName;
             }
@@ -547,8 +556,9 @@
         let studentId = "";
 
         if (canteenSelectedStudent) {
+            const gDisp = String(canteenSelectedStudent.grade || '').trim().startsWith('ม.') ? String(canteenSelectedStudent.grade).trim() : `ม.${canteenSelectedStudent.grade}`;
             studentName = canteenSelectedStudent.fullName;
-            gradeRoom = `ม.${canteenSelectedStudent.grade}/${canteenSelectedStudent.room}`;
+            gradeRoom = `${gDisp}/${canteenSelectedStudent.room}`;
             studentId = canteenSelectedStudent.studentId;
         }
 
