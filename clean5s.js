@@ -1237,21 +1237,7 @@ window.handleClean5sFabClick = function() {
     }
 };
 
-window.saveClean5sData = function(type) {
-    if (typeof window.requireTeacherPin === "function" && (!window.SBWK_SESSION || !window.SBWK_SESSION.isLoggedIn())) {
-        window.requireTeacherPin({
-            roleRequired: "ANY",
-            title: "ยืนยันสิทธิ์บันทึกคะแนน 5ส.",
-            subtitle: "กรุณากรอกรหัส PIN คุณครูเพื่อบันทึกผลการประเมิน"
-        }, () => {
-            window._executeSaveClean5sData(type);
-        });
-        return;
-    }
-    window._executeSaveClean5sData(type);
-};
-
-window._executeSaveClean5sData = async function(type) {
+window.saveClean5sData = async function(type) {
     const db = getSupabase();
     if (!db) {
         showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้", "error");

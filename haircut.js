@@ -304,25 +304,6 @@ async function updateHaircutStatCountersOnly() {
 // isChecked = false คือปิด (ตัดแล้ว/เรียบร้อย) -> ลบออกจากฐานข้อมูล public.hair
 window.toggleHaircutSwitch = function(studentId, isChecked) {
     const sId = String(studentId).trim();
-    if (typeof window.requireTeacherPin === "function" && (!window.SBWK_SESSION || !window.SBWK_SESSION.isLoggedIn())) {
-        window.requireTeacherPin({
-            roleRequired: "ANY",
-            title: "ยืนยันสิทธิ์ตรวจระเบียบทรงผม",
-            subtitle: "กรุณากรอกรหัส PIN คุณครูเพื่อบันทึกผลการตรวจ",
-            onCancel: () => {
-                const chk = document.getElementById(`hair-switch-${sId}`);
-                if (chk) chk.checked = !isChecked;
-            }
-        }, () => {
-            window._executeToggleHaircutSwitch(sId, isChecked);
-        });
-        return;
-    }
-    window._executeToggleHaircutSwitch(sId, isChecked);
-};
-
-window._executeToggleHaircutSwitch = function(studentId, isChecked) {
-    const sId = String(studentId).trim();
     const db = getHaircutSupabase();
 
     // ล็อคเพื่อป้องกัน Realtime ตีกับตัวเองระหว่างบันทึกข้อมูล
