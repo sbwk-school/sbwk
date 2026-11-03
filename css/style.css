@@ -1,0 +1,1007 @@
+/* 
+ * style.css - การจัดสไตล์สำหรับหน้าจอและการพิมพ์เอกสาร PDF (Sarabun Standard)
+ */
+
+@import url('https://fonts.googleapis.com/css2?family=Prompt:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Sarabun:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&display=swap');
+
+:root {
+  --primary-color: #2563eb;
+  --primary-hover: #1d4ed8;
+  --font-ui: 'Prompt', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-doc: 'Sarabun', 'TH Sarabun New', sans-serif;
+}
+
+body {
+  font-family: var(--font-ui);
+  background-color: #f8fafc;
+  background-image: 
+    radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.05) 0px, transparent 50%),
+    radial-gradient(at 100% 0%, rgba(59, 130, 246, 0.05) 0px, transparent 50%),
+    radial-gradient(at 50% 100%, rgba(245, 158, 11, 0.03) 0px, transparent 50%);
+  background-attachment: fixed;
+  color: #1e293b;
+  min-height: 100vh;
+}
+
+/* -------------------------------------------------------------
+ * Modern Glassmorphism & Micro-interaction Design System
+ * ------------------------------------------------------------- */
+.glass-card {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(226, 232, 240, 0.85);
+  box-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.04), 0 2px 6px -1px rgba(15, 23, 42, 0.02);
+}
+
+.glass-card-subtle {
+  background: rgba(248, 250, 252, 0.75);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(226, 232, 240, 0.7);
+}
+
+/* Hover Lift Effect (inspired by Framer Motion whileHover={{ y: -5 }}) */
+.hover-lift {
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s ease;
+  will-change: transform, box-shadow;
+}
+.hover-lift:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 12px 28px -4px rgba(15, 23, 42, 0.08), 0 4px 10px -2px rgba(15, 23, 42, 0.04);
+}
+
+.hover-lift-sm {
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.18s ease;
+  will-change: transform, box-shadow;
+}
+.hover-lift-sm:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px -2px rgba(15, 23, 42, 0.06), 0 2px 4px -1px rgba(15, 23, 42, 0.03);
+}
+
+/* Shake Animation for Pin Entry */
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-6px); }
+  40%, 80% { transform: translateX(6px); }
+}
+.animate-shake {
+  animation: shake 0.35s ease-in-out;
+}
+
+/* Subtle button press feedback */
+.btn-press:active {
+  transform: scale(0.97);
+}
+
+/* Shimmer pulse for active status */
+@keyframes subtle-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.85; }
+}
+.animate-subtle-pulse {
+  animation: subtle-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Document font */
+.font-doc {
+  font-family: var(--font-doc);
+}
+
+/* Custom Scrollbar for Spreadsheet */
+.sheet-scroll::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+.sheet-scroll::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+.sheet-scroll::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+.sheet-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Sheet Grid styling */
+.sheet-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.sheet-table th, .sheet-table td {
+  border-right: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
+}
+.sheet-table th:first-child, .sheet-table td:first-child {
+  border-left: 1px solid #e2e8f0;
+}
+.sheet-table tr:first-child th {
+  border-top: 1px solid #e2e8f0;
+}
+
+/* Sheet cell input */
+.sheet-cell-input {
+  width: 100%;
+  height: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  outline: none;
+  font-size: 0.85rem;
+  background: transparent;
+  transition: all 0.15s ease;
+}
+.sheet-cell-input:focus {
+  background-color: #eff6ff;
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+}
+
+/* Excel-style table inputs in Edit Mode */
+.sheet-cell-edit-input {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 8px;
+  background-color: #ffffff !important;
+  font-weight: 700;
+  text-align: center;
+  color: #0f172a !important;
+  outline: none;
+  transition: all 0.15s ease;
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+}
+.sheet-cell-edit-input:hover {
+  border-color: #818cf8;
+}
+.sheet-cell-edit-input:focus {
+  border-color: #4f46e5 !important;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.25) !important;
+}
+
+/* Custom Thai date picker for the substitute day selector */
+.sub-date-picker {
+  position: relative;
+  z-index: 30;
+  min-width: 264px;
+  max-width: 100%;
+  font-family: var(--font-ui);
+}
+.sub-date-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 13px;
+  border: 1px solid #c7d2fe;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.95);
+  color: #334155;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.sub-date-trigger:hover,
+.sub-date-trigger[aria-expanded="true"] {
+  border-color: #818cf8;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+}
+.sub-date-trigger:focus-visible,
+.sub-date-calendar button:focus-visible,
+.sub-date-calendar select:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 2px;
+}
+.sub-date-label {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sub-date-value {
+  flex: 1;
+  color: #334155;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.sub-date-calendar {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: 286px;
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.16), 0 4px 10px rgba(15, 23, 42, 0.06);
+  color: #1e293b;
+}
+.sub-date-calendar[hidden] { display: none !important; }
+.sub-date-calendar-header,
+.sub-date-calendar-nav,
+.sub-date-calendar-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sub-date-calendar-header { min-height: 34px; margin-bottom: 8px; }
+.sub-date-calendar-heading { min-width: 0; }
+.sub-date-month-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: transparent;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.sub-date-month-title:hover { background: #f1f5f9; }
+.sub-date-month-title span { color: #64748b; font-size: 11px; }
+.sub-date-calendar-nav { gap: 4px; }
+.sub-date-calendar-nav button {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.sub-date-calendar-nav button:hover { background: #eef2ff; color: #4f46e5; }
+.sub-date-month-year-controls { display: flex; gap: 6px; }
+.sub-date-month-year-controls select {
+  max-width: 142px;
+  padding: 5px 7px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font: inherit;
+  font-size: 12px;
+}
+.sub-date-calendar-weekdays,
+.sub-date-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+  text-align: center;
+}
+.sub-date-calendar-weekdays { margin-bottom: 4px; }
+.sub-date-calendar-weekdays span {
+  display: grid;
+  height: 28px;
+  place-items: center;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+}
+.sub-date-calendar-grid { grid-auto-rows: 32px; }
+.sub-date-day {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  justify-self: center;
+  border: 1px solid transparent !important;
+  border-radius: 10px;
+  background: transparent;
+  color: #334155;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.sub-date-day:hover { background: #eef2ff; color: #4338ca; }
+.sub-date-day.is-outside-month { color: #cbd5e1; }
+.sub-date-day.is-today { border-color: #a5b4fc !important; color: #4338ca; font-weight: 700; }
+.sub-date-day.is-selected { border-color: #4f46e5 !important; background: #4f46e5; color: #ffffff; font-weight: 700; }
+.sub-date-day.is-selected:hover { background: #4338ca; color: #ffffff; }
+.sub-date-calendar-footer {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid #f1f5f9;
+}
+.sub-date-today-hint { color: #94a3b8; font-size: 10px; }
+.sub-date-calendar-footer button {
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.sub-date-calendar-footer button:hover { background: #e0e7ff; }
+@media (max-width: 480px) {
+  .sub-date-picker { min-width: 0; width: 100%; }
+  .sub-date-calendar { right: auto; left: 0; width: min(286px, calc(100vw - 32px)); }
+}
+
+/* -------------------------------------------------------------
+ * Mobile application layout
+ * ------------------------------------------------------------- */
+@media screen and (max-width: 767px) {
+  html,
+  body {
+    width: 100%;
+    overflow-x: hidden;
+  }
+
+  #app-header > div > div {
+    height: auto;
+    min-height: 0;
+    padding-top: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  #app-header > div {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  #app-header > div > div > .flex.items-center.gap-3 {
+    min-width: 0;
+    gap: 9px;
+  }
+
+  #nav-school-logo-wrapper {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+  }
+
+  #nav-school-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 15px;
+  }
+
+  #nav-school-name + p {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10px;
+  }
+
+  #app-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    padding: 3px;
+    border-radius: 14px;
+  }
+
+  #app-tabs .nav-tab-btn {
+    justify-content: center;
+    gap: 5px;
+    min-width: 0;
+    min-height: 40px;
+    padding: 6px 4px;
+    border-radius: 11px;
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  #app-tabs .nav-tab-btn svg {
+    width: 15px;
+    height: 15px;
+    flex: 0 0 auto;
+  }
+
+  #app-tabs .nav-tab-btn[data-tab="teacher-stats"] span:first-of-type {
+    display: none !important;
+  }
+
+  #app-tabs .nav-tab-btn[data-tab="teacher-stats"] span:last-of-type {
+    display: inline !important;
+  }
+
+  #app-view-container {
+    padding: 14px 10px 22px;
+  }
+
+  #view-substitute > div,
+  #view-teacher-stats > div,
+  #view-admin > div {
+    gap: 14px;
+  }
+
+  #view-substitute > div {
+    padding-bottom: calc(5.5rem + env(safe-area-inset-bottom)) !important;
+  }
+
+  #view-substitute .glass-card,
+  #view-teacher-stats .glass-card {
+    border-radius: 18px;
+  }
+
+  #view-substitute .glass-card:first-child {
+    padding: 14px;
+  }
+
+  #view-substitute .sub-date-picker,
+  #view-substitute #btn-view-day-timetable {
+    width: 100%;
+  }
+
+  #view-substitute #btn-view-day-timetable {
+    justify-content: center;
+    min-height: 42px;
+  }
+
+  #view-substitute #btn-add-absent-teacher {
+    min-height: 40px;
+    padding-left: 12px;
+    padding-right: 12px;
+    white-space: nowrap;
+  }
+
+  #view-substitute .absent-teacher-select {
+    width: min(100%, 16rem);
+  }
+
+  #view-substitute .fixed.bottom-6.right-6,
+  #view-substitute .fixed.bottom-8.right-8 {
+    right: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+
+  #btn-preview-pdf {
+    min-height: 48px;
+    padding: 11px 16px;
+    font-size: 12px;
+  }
+
+  /* Present the statistics list as readable, tappable cards on phones. */
+  #view-teacher-stats .overflow-x-auto {
+    overflow: visible;
+  }
+
+  #view-teacher-stats .overflow-x-auto > table {
+    display: block;
+    width: 100%;
+  }
+
+  #view-teacher-stats .overflow-x-auto > table thead {
+    display: none;
+  }
+
+  #view-teacher-stats .overflow-x-auto > table tbody {
+    display: grid;
+    gap: 10px;
+    padding: 10px;
+  }
+
+  #view-teacher-stats .overflow-x-auto > table tbody > tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 8px;
+    padding: 10px 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.92);
+    box-shadow: 0 2px 5px rgba(15, 23, 42, 0.035);
+  }
+
+  #view-teacher-stats .overflow-x-auto > table tbody > tr > td {
+    min-width: 0;
+    padding: 5px 0;
+    border: 0;
+  }
+
+  #view-teacher-stats .overflow-x-auto > table tbody > tr > td:first-child {
+    display: none;
+  }
+
+  #view-teacher-stats .overflow-x-auto > table tbody > tr > td:nth-child(2) {
+    grid-column: 1 / -1;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: 14px;
+  }
+
+  #view-teacher-stats .overflow-x-auto > table tbody > tr > td:nth-child(3) {
+    grid-column: 1 / -1;
+    padding-top: 8px;
+  }
+
+  #view-teacher-stats .overflow-x-auto > table tbody > tr > td:nth-child(4),
+  #view-teacher-stats .overflow-x-auto > table tbody > tr > td:nth-child(5) {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+  }
+
+  #view-teacher-stats .overflow-x-auto > table tbody > tr > td[colspan] {
+    display: block !important;
+    grid-column: 1 / -1 !important;
+  }
+
+  #view-teacher-stats .btn-view-history {
+    min-height: 40px;
+  }
+
+  /* Keep admin tools reachable while allowing the timetable to scroll naturally. */
+  #view-admin .max-w-7xl > .inline-flex {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    gap: 3px;
+    overflow: visible;
+  }
+
+  #view-admin .max-w-7xl > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 14px;
+  }
+
+  #view-admin .max-w-7xl > .glass-card:first-child {
+    gap: 10px;
+    padding: 12px 14px;
+  }
+
+  #view-admin .max-w-7xl > .glass-card:first-child h2 {
+    gap: 8px;
+    font-size: 16px;
+    line-height: 1.3;
+  }
+
+  #view-admin .max-w-7xl > .glass-card:first-child h2 > span:first-child {
+    padding: 8px;
+    border-radius: 12px;
+  }
+
+  #view-admin .admin-title-en,
+  #view-admin .admin-description-full,
+  #view-admin .admin-cloud-label-full,
+  #view-admin .admin-tab-label-wide {
+    display: none !important;
+  }
+
+  #view-admin .admin-description-compact,
+  #view-admin .admin-cloud-label-compact,
+  #view-admin .admin-tab-label-mobile {
+    display: inline !important;
+  }
+
+  #view-admin .max-w-7xl > .glass-card:first-child > .flex.flex-wrap.items-center.justify-end {
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  #view-admin .admin-cloud-label-compact {
+    font-size: 10px;
+  }
+
+  #view-admin .max-w-7xl > .glass-card:first-child button {
+    min-height: 36px;
+    padding: 6px 9px;
+    font-size: 11px;
+  }
+
+  #view-admin .admin-tab-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: 40px;
+    padding: 6px 4px;
+    gap: 4px;
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  #view-admin .admin-tab-btn svg {
+    width: 14px;
+    height: 14px;
+    margin: 0 !important;
+    flex: 0 0 auto;
+  }
+
+  #view-admin .sheet-scroll {
+    max-width: 100%;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #view-admin .sheet-scroll > table.sheet-table {
+    width: 1360px;
+    min-width: 1360px;
+    table-layout: fixed;
+  }
+
+  #view-admin .overflow-x-auto > table:not(.sheet-table) {
+    width: max-content;
+    min-width: 820px;
+  }
+
+  /* Excel import review table: keep every column readable and scroll within the dialog. */
+  #excel-analysis-modal {
+    padding: 8px;
+    align-items: stretch;
+  }
+
+  #excel-analysis-modal > .glass-card {
+    width: 100%;
+    max-height: calc(100dvh - 16px);
+    border-radius: 18px;
+  }
+
+  #excel-analysis-modal > .glass-card > .px-6.py-4 {
+    padding: 12px;
+    gap: 8px;
+    align-items: flex-start;
+  }
+
+  #excel-analysis-modal > .glass-card > .px-6.py-4 > .flex.items-center.gap-3 {
+    min-width: 0;
+  }
+
+  #excel-analysis-modal h3 {
+    flex-wrap: wrap;
+    line-height: 1.4;
+  }
+
+  #excel-analysis-modal p,
+  #excel-analysis-modal .font-bold.text-emerald-800 {
+    overflow-wrap: anywhere;
+  }
+
+  #excel-analysis-modal .flex-1.overflow-y-auto {
+    min-height: 0;
+    overflow-x: auto;
+    padding: 12px;
+  }
+
+  #excel-analysis-modal .flex-1.overflow-y-auto > .border {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #excel-analysis-modal .flex-1.overflow-y-auto table {
+    width: 760px;
+    min-width: 760px;
+  }
+
+  #excel-analysis-modal > .glass-card > .px-6.py-4:last-child {
+    padding: 12px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  #excel-analysis-modal #btn-confirm-apply-excel {
+    min-height: 44px;
+    width: 100%;
+    justify-content: center;
+    padding: 10px 12px;
+    white-space: normal;
+    text-align: center;
+  }
+
+  /* Day timetable modal: scroll the full schedule instead of squeezing lesson names. */
+  #day-timetable-modal > div {
+    width: 100%;
+    max-height: calc(100dvh - 16px);
+    border-radius: 18px;
+  }
+
+  #day-timetable-modal .flex-1.overflow-auto {
+    min-height: 0;
+    padding: 10px;
+  }
+
+  #day-timetable-modal .flex-1.overflow-auto > .overflow-hidden {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #day-timetable-modal .flex-1.overflow-auto table {
+    width: 1000px;
+    min-width: 1000px;
+    table-layout: fixed;
+  }
+
+  #day-timetable-modal .px-5.py-4 {
+    padding: 12px;
+  }
+
+  #day-timetable-modal .px-5.py-3 {
+    padding: 10px 12px;
+  }
+
+  /* Keep long names, subjects and rooms visible inside history cards. */
+  #teacher-history-modal #modal-history-content .glass-card {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  #teacher-history-modal #modal-history-content .glass-card.flex.items-center.justify-between {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  #teacher-history-modal #modal-history-content .glass-card.flex.items-center.justify-between > button {
+    align-self: flex-end;
+  }
+
+  /* Stack print controls and let the A4 preview pan inside its own viewport. */
+  #pdf-preview-modal {
+    padding: 6px;
+    align-items: stretch;
+  }
+
+  #pdf-preview-modal > div {
+    width: 100%;
+    height: calc(100dvh - 12px);
+    max-height: none;
+    border-radius: 18px;
+  }
+
+  #pdf-preview-modal > div > .px-6.py-4 {
+    padding: 10px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  #pdf-preview-modal > div > .px-6.py-4 > .flex.items-center.gap-2\.5 {
+    width: 100%;
+    min-width: 0;
+  }
+
+  #pdf-preview-modal > div > .px-6.py-4 > .flex.items-center.gap-2 {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    gap: 6px;
+  }
+
+  #select-pdf-doc-subject {
+    max-width: 100%;
+    min-width: 0;
+    font-size: 11px;
+  }
+
+  #btn-save-pdf,
+  #btn-print-now {
+    min-height: 40px;
+    padding: 8px 10px;
+  }
+
+  #pdf-preview-modal #pdf-drawer-handle {
+    top: 10px;
+    padding: 9px;
+    min-height: 52px;
+  }
+
+  #pdf-preview-modal #pdf-drawer-handle > div,
+  #pdf-preview-modal #pdf-drawer-handle > i {
+    display: none;
+  }
+
+  #pdf-preview-modal #pdf-teacher-drawer {
+    width: min(340px, calc(100vw - 48px));
+  }
+
+  #pdf-preview-modal > div > .relative.flex-1 > .flex-1.overflow-y-auto {
+    padding: 10px 6px;
+  }
+
+  #pdf-preview-content {
+    width: max-content;
+  }
+
+  #teacher-history-modal {
+    padding: 8px;
+  }
+
+  #teacher-history-modal > div {
+    max-height: calc(100dvh - 16px);
+    border-radius: 18px;
+  }
+}
+
+/* Official Document Sheet Layout */
+.a4-page-preview {
+  width: 210mm;
+  min-height: 297mm;
+  padding: 12mm 15mm 12mm 15mm;
+  margin: 0 auto;
+  background: #ffffff;
+  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+  box-sizing: border-box;
+  font-family: var(--font-doc);
+  font-size: 15px;
+  line-height: 1.45;
+  color: #000000;
+  position: relative;
+}
+.a4-page-preview.single-teacher-page {
+  justify-content: flex-start;
+}
+
+/* Official Document Table */
+.gov-table {
+  width: 100%;
+  border-collapse: collapse !important;
+  border-spacing: 0 !important;
+  table-layout: fixed !important;
+  margin-top: 6px;
+  margin-bottom: 8px;
+  font-family: var(--font-doc);
+  font-size: 13.5px;
+  border: 0 !important;
+}
+.gov-table th,
+.gov-table td,
+.gov-table td div {
+  box-sizing: border-box !important;
+}
+
+.gov-table th,
+.gov-table td {
+  border: 0.75pt solid #000000 !important;
+  padding: 0 !important;
+  text-align: center;
+  vertical-align: middle !important;
+  line-height: 1.25;
+}
+.gov-table th {
+  font-weight: bold;
+  background-color: #ffffff;
+  padding: 4px 2px !important;
+}
+
+.gov-table td.cell-teacher-name {
+  vertical-align: middle !important;
+  padding: 0 !important;
+  height: 100% !important;
+}
+
+.gov-table th.cell-lunch-break {
+  vertical-align: middle !important;
+  padding: 0 !important;
+  height: 100% !important;
+}
+
+/* Vertical Text for Lunch Break (Fallback) */
+.vertical-text {
+  letter-spacing: 2px;
+  padding: 6px 2px;
+  white-space: nowrap;
+}
+
+/* Screen Print Mode Container */
+#print-section {
+  display: none;
+}
+
+/* -------------------------------------------------------------
+ * PRINT MEDIA STYLES (@media print)
+ * ------------------------------------------------------------- */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 8mm 12mm 8mm 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: var(--font-doc) !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Hide non-printable app UI */
+  #app-header,
+  #app-tabs,
+  #app-view-container,
+  #pdf-preview-modal,
+  .no-print {
+    display: none !important;
+  }
+
+  /* Show only the print section */
+  #print-section {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .a4-page-preview {
+    width: 100% !important;
+    min-height: auto !important;
+    padding: 0 !important;
+    margin: 0 0 10mm 0 !important;
+    box-shadow: none !important;
+    page-break-after: always !important;
+    page-break-inside: avoid !important;
+  }
+
+  .a4-page-preview:last-child {
+    page-break-after: avoid !important;
+    margin-bottom: 0 !important;
+  }
+
+  .gov-table {
+    border-collapse: collapse !important;
+    border-spacing: 0 !important;
+    table-layout: fixed !important;
+    width: 100% !important;
+    border: 0 !important;
+  }
+  .gov-table th,
+  .gov-table td {
+    border: 0.75pt solid #000000 !important;
+    padding: 0 !important;
+    box-sizing: border-box !important;
+    vertical-align: middle !important;
+  }
+  .gov-table th {
+    padding: 4px 2px !important;
+  }
+
+  .teacher-stats-print-report {
+    display: block !important;
+    width: 100% !important;
+    color: #111827 !important;
+    font-family: var(--font-doc) !important;
+    font-size: 14pt !important;
+  }
+  .teacher-stats-report-header {
+    margin-bottom: 7mm !important;
+    text-align: center !important;
+    line-height: 1.6 !important;
+  }
+  .teacher-stats-report-header h1 {
+    margin: 0 0 2mm !important;
+    font-size: 22pt !important;
+    font-weight: 700 !important;
+  }
+  .teacher-stats-report-header div { font-size: 12pt !important; }
+  .teacher-stats-print-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    table-layout: fixed !important;
+    font-family: var(--font-doc) !important;
+    font-size: 14pt !important;
+  }
+  .teacher-stats-print-table th,
+  .teacher-stats-print-table td {
+    border: 0.75pt solid #000000 !important;
+    padding: 2.2mm 1.5mm !important;
+    vertical-align: middle !important;
+    overflow-wrap: anywhere !important;
+  }
+  .teacher-stats-print-table th {
+    background: #f1f5f9 !important;
+    font-weight: 700 !important;
+    text-align: center !important;
+  }
+  .teacher-stats-print-table th:first-child { width: 14mm !important; white-space: nowrap !important; }
+  .teacher-stats-print-table th:nth-child(2) { width: 57mm !important; text-align: left !important; }
+  .teacher-stats-print-table th:nth-child(n+3) { width: 21mm !important; }
+  .teacher-stats-print-table .report-center { text-align: center !important; }
+  .teacher-stats-print-table thead { display: table-header-group !important; }
+  .teacher-stats-print-table tr { page-break-inside: avoid !important; break-inside: avoid !important; }
+
+  .doc-subject-text {
+    background-color: transparent !important;
+    outline: none !important;
+  }
+}
