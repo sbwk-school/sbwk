@@ -945,12 +945,42 @@
                 grid-template-columns: 1fr 1fr;
                 gap: 8px;
             }
-            /* เคลียร์ปุ่มแก้ไขซ้ำซ้อนในโหมดโทรศัพท์ (ทศ) ออกทั้งหมด */
+            #normal-mode-actions .excel-sheet-wrap,
+            #normal-mode-actions #btn-excel-sheet,
+            #normal-mode-actions > button {
+                width: 100%;
+                justify-content: center;
+                box-sizing: border-box;
+            }
+            /* เคลียร์ปุ่มแก้ไขซ้ำซ้อนในโหมดโทรศัพท์ (ทศ) เพราะมีปุ่มครบอยู่ในแถบหัวตารางแล้ว */
             #sheet-mode-actions {
                 display: none !important;
             }
-            #sheet-grade-cards-grid {
+            #sheet-grade-cards-grid,
+            #sheet-link-inputs-grid {
                 grid-template-columns: 1fr !important;
+            }
+            #modal-print-preview-scroll {
+                align-items: flex-start !important;
+                padding: 14px 8px !important;
+            }
+            #modal-print-preview .no-print {
+                flex-wrap: wrap;
+                gap: 10px;
+                padding: 12px 14px !important;
+            }
+            .pdf-rooms-footer {
+                flex-wrap: wrap;
+                gap: 10px;
+                padding: 12px 14px !important;
+            }
+            #user-session-name {
+                display: inline-block;
+                max-width: 72px;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                vertical-align: bottom;
             }
         }
 
@@ -1366,9 +1396,14 @@
             border-radius: 24px;
             padding: 26px 24px 20px;
             width: 320px;
+            max-width: 100%;
+            box-sizing: border-box;
             box-shadow: 0 25px 60px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.8) inset;
             text-align: center;
             border: 1px solid #e2e8f0;
+        }
+        #modal-student-auth-pin .error-text {
+            height: auto !important;
         }
 
         @media (max-width: 680px) {
@@ -1708,7 +1743,7 @@
                         </div>
                     </div>
                 </div>
-                <div class="sheet-table-wrapper" style="overflow-x: auto;">
+                <div class="sheet-table-wrapper" style="margin: 0; border: none; border-radius: 0; overflow-x: auto;">
                     <table class="sheet-table" style="width: 100%; table-layout: fixed; border-collapse: collapse; min-width: 820px;">
                         <thead>
                             <tr style="position: sticky; top: 0; z-index: 10; background: #f8fafc; border-bottom: 2px solid #cbd5e1;">
@@ -1743,7 +1778,7 @@
                     <!-- Normal Mode Action Group -->
                     <div id="normal-mode-actions" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                         <!-- Dropdown Popover สำหรับ Excel & Sheet (ป็อปอัพเล็กๆ ขึ้นตรงปุ่ม) -->
-                        <div style="position: relative; display: inline-block;">
+                        <div class="excel-sheet-wrap" style="position: relative; display: inline-block;">
                             <button type="button" class="btn btn-outline" id="btn-excel-sheet" onclick="toggleExcelSheetPopover(event)" title="เปิด Google Sheet หรือดาวน์โหลดไฟล์ Excel" style="display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border-radius: 12px; font-weight: 700; font-size: 13px; background: white; border: 1.5px solid #cbd5e1; color: #1e293b; cursor: pointer; transition: all 0.15s ease;">
                                 <i class="fa-solid fa-file-excel" style="color: #10b981;"></i> Excel & Sheet
                                 <i class="fa-solid fa-chevron-down" style="font-size: 10px; color: #64748b; margin-left: 2px;"></i>
@@ -1772,6 +1807,19 @@
                                     <div style="flex: 1;">
                                         <div style="font-weight: 700; font-size: 13.5px; color: #1e293b; line-height: 1.2;">โหลด</div>
                                         <div style="font-size: 11px; color: #64748b; margin-top: 2px; line-height: 1.2;">ไฟล์ Excel (.xlsx)</div>
+                                    </div>
+                                </button>
+
+                                <div style="height: 1px; background: #f1f5f9; margin: 4px 6px;"></div>
+
+                                <!-- ตัวเลือกที่ 3: ตั้งค่า / จัดการลิงก์ Google Sheets -->
+                                <button type="button" onclick="event.preventDefault(); event.stopPropagation(); closeExcelSheetPopover(); openReceiveExcelLinkModal();" style="display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 12px; border: none; background: transparent; border-radius: 10px; text-align: left; cursor: pointer; transition: background 0.15s ease; color: #1e293b; font-family: inherit;" onmouseover="this.style.background='#eef2ff'" onmouseout="this.style.background='transparent'">
+                                    <div style="width: 32px; height: 32px; border-radius: 8px; background: #eef2ff; color: #4f46e5; display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0;">
+                                        <i class="fa-solid fa-gear"></i>
+                                    </div>
+                                    <div style="flex: 1;">
+                                        <div style="font-weight: 700; font-size: 13.5px; color: #3730a3; line-height: 1.2;">จัดการลิงก์</div>
+                                        <div style="font-size: 11px; color: #6366f1; margin-top: 2px; line-height: 1.2;">ตั้งค่า / คัดลอกลิงก์ชีท</div>
                                     </div>
                                 </button>
                             </div>
@@ -1879,8 +1927,8 @@
     </main>
 
     <!-- Modal เพิ่ม / แก้ไขนักเรียน -->
-    <div id="modal-student" class="modal-overlay" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); z-index: 9999; align-items: center; justify-content: center; padding: 16px;">
-        <div class="modal-box" style="background: white; border-radius: 20px; max-width: 480px; width: 100%; padding: 24px; box-shadow: 0 10px 40px rgba(0,0,0,0.15);">
+    <div id="modal-student" class="modal-overlay" onclick="if(event.target === this) closeStudentModal()" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); z-index: 9999; align-items: center; justify-content: center; padding: 16px;">
+        <div class="modal-box" style="background: white; border-radius: 20px; max-width: 480px; width: 100%; padding: 24px; box-shadow: 0 10px 40px rgba(0,0,0,0.15); overflow-y: auto !important; box-sizing: border-box;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px;">
                 <h3 id="modal-student-title" style="margin: 0; font-size: 17px; font-weight: 700; color: #1e293b;"><i class="fa-solid fa-user-pen" style="color: #4f46e5;"></i> เพิ่มนักเรียน</h3>
                 <button type="button" onclick="closeStudentModal()" style="background: none; border: none; font-size: 18px; color: #94a3b8; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
@@ -1890,13 +1938,13 @@
                 <input type="hidden" id="edit-original-id" value="">
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
-                    <div>
+                    <div style="min-width: 0;">
                         <label style="font-size: 12px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">รหัสนักเรียน *</label>
-                        <input type="text" id="input-student-id" required style="width: 100%; box-sizing: border-box; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; font-family: inherit;">
+                        <input type="text" inputmode="numeric" id="input-student-id" required placeholder="เลข 5 หลัก เช่น 01234" onblur="autoFormatStudentIdInput(this)" style="width: 100%; box-sizing: border-box; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; font-family: inherit;">
                     </div>
-                    <div>
+                    <div style="min-width: 0;">
                         <label style="font-size: 12px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">สถานะ</label>
-                        <select id="input-student-status" onchange="toggleStudentModalOutFields(this.value)" style="width: 100%; box-sizing: border-box; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; font-family: inherit;">
+                        <select id="input-student-status" onchange="toggleStudentModalOutFields(this.value); updateModalStudentExpectedNo();" style="width: 100%; box-sizing: border-box; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; font-family: inherit;">
                             <option value="เข้า">🟢 เข้า (กำลังศึกษา)</option>
                             <option value="ออก">🔴 ออก (ย้ายออก/จำหน่าย)</option>
                         </select>
@@ -1909,11 +1957,11 @@
                         <i class="fa-solid fa-circle-exclamation"></i> ข้อมูลการย้ายออก / จำหน่าย
                     </div>
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                        <div>
+                        <div style="min-width: 0;">
                             <label style="font-size: 11px; font-weight: 700; color: #475569; display: block; margin-bottom: 3px;">หมายเหตุ / สาเหตุ</label>
                             <input type="text" id="input-student-out-reason" placeholder="เช่น ย้าย รร, ลาออก" style="width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; font-family: inherit; background: white;">
                         </div>
-                        <div>
+                        <div style="min-width: 0;">
                             <label style="font-size: 11px; font-weight: 700; color: #475569; display: block; margin-bottom: 3px;">วันที่ออก</label>
                             <input type="date" id="input-student-out-date" style="width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; font-family: inherit; background: white;">
                         </div>
@@ -1926,9 +1974,9 @@
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 16px;">
-                    <div>
+                    <div style="min-width: 0;">
                         <label style="font-size: 12px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">ชั้น *</label>
-                        <select id="input-student-grade" required style="width: 100%; box-sizing: border-box; padding: 8px 8px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; font-family: inherit;">
+                        <select id="input-student-grade" required onchange="updateModalStudentExpectedNo()" style="width: 100%; box-sizing: border-box; padding: 8px 8px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; font-family: inherit;">
                             <option value="1">ม.1</option>
                             <option value="2">ม.2</option>
                             <option value="3">ม.3</option>
@@ -1937,12 +1985,12 @@
                             <option value="6">ม.6</option>
                         </select>
                     </div>
-                    <div>
+                    <div style="min-width: 0;">
                         <label style="font-size: 12px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">ห้อง *</label>
-                        <input type="number" id="input-student-room" min="1" max="15" required value="1" style="width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; font-family: inherit;">
+                        <input type="number" id="input-student-room" min="1" max="15" required value="1" oninput="updateModalStudentExpectedNo()" onchange="updateModalStudentExpectedNo()" style="width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; font-family: inherit;">
                     </div>
-                    <div>
-                        <label style="font-size: 12px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">เลขที่ <span style="font-size: 11px; font-weight: 400; color: #64748b;">(รันอัตโนมัติ)</span></label>
+                    <div style="min-width: 0;">
+                        <label style="font-size: 12px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">เลขที่ <span style="font-size: 11px; font-weight: 400; color: #64748b;">(อัตโนมัติ)</span></label>
                         <input type="number" id="input-student-no" readonly style="width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 14px; font-family: inherit; background: #f8fafc; color: #64748b; cursor: not-allowed;" title="ระบบจะจัดเรียงและรันเลขที่ให้อัตโนมัติ">
                     </div>
                 </div>
@@ -1959,7 +2007,7 @@
 
     <!-- Modal ระบุเหตุผลและวันที่ออก / จำหน่าย -->
     <div id="modal-student-out-reason" class="modal-overlay" onclick="if(event.target === this) closeStudentOutModal()" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); backdrop-filter: blur(4px); z-index: 10000; align-items: center; justify-content: center; padding: 16px;">
-        <div class="modal-box" style="background: white; border-radius: 20px; max-width: 480px; width: 100%; padding: 22px 24px; box-shadow: 0 15px 45px rgba(0,0,0,0.2);">
+        <div class="modal-box" style="background: white; border-radius: 20px; max-width: 480px; width: 100%; padding: 22px 24px; box-shadow: 0 15px 45px rgba(0,0,0,0.2); overflow-y: auto !important; box-sizing: border-box;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; border-bottom: 1.5px solid #f1f5f9; padding-bottom: 10px;">
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <div style="width: 36px; height: 36px; border-radius: 10px; background: #fee2e2; color: #ef4444; display: flex; align-items: center; justify-content: center; font-size: 16px;">
@@ -2007,7 +2055,7 @@
                     <i class="fa-solid fa-calendar-day" style="color: #4f46e5;"></i> วันที่ออก *
                 </label>
                 <div style="display: flex; gap: 8px; align-items: center;">
-                    <input type="date" id="out-modal-date-input" style="flex: 1; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-size: 13.5px; font-family: inherit; outline: none;">
+                    <input type="date" id="out-modal-date-input" style="flex: 1; min-width: 0; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-size: 13.5px; font-family: inherit; outline: none;">
                     <button type="button" onclick="setOutDateToday()" style="padding: 8px 14px; border-radius: 10px; border: 1.5px solid #cbd5e1; background: white; font-size: 12px; font-weight: 700; color: #475569; cursor: pointer; white-space: nowrap;">
                         วันนี้
                     </button>
@@ -2037,7 +2085,7 @@
 
     <!-- Modal ยืนยันเปลี่ยนสถานะกลับเป็น "เข้า" (สวยงามระดับพรีเมียม ไม่ใช้ confirm บราวเซอร์) -->
     <div id="modal-student-in-confirm" class="modal-overlay" onclick="if(event.target === this) closeStudentInConfirmModal()" style="display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(5px); z-index: 10000; align-items: center; justify-content: center; padding: 16px;">
-        <div class="modal-box" style="background: white; border-radius: 24px; max-width: 440px; width: 100%; padding: 26px 24px 22px; box-shadow: 0 20px 60px rgba(0,0,0,0.22); text-align: center; position: relative; animation: modalPopIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);">
+        <div class="modal-box" style="background: white; border-radius: 24px; max-width: 440px; width: 100%; padding: 26px 24px 22px; box-shadow: 0 20px 60px rgba(0,0,0,0.22); text-align: center; position: relative; animation: modalPopIn 0.25s cubic-bezier(0.16, 1, 0.3, 1); overflow-y: auto !important; box-sizing: border-box;">
             
             <!-- ปุ่มปิดมุมขวาบน -->
             <button type="button" onclick="closeStudentInConfirmModal()" style="position: absolute; right: 16px; top: 16px; background: none; border: none; font-size: 18px; color: #94a3b8; cursor: pointer; padding: 6px; border-radius: 8px; transition: all 0.15s ease;" title="ปิดหน้าต่าง">
@@ -2101,7 +2149,7 @@
 
     <!-- Modal ยืนยันลบนักเรียน (สวยงาม ไม่ใช้ confirm บราวเซอร์) -->
     <div id="modal-student-delete-confirm" class="modal-overlay" onclick="if(event.target === this) closeStudentDeleteModal()" style="display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(5px); z-index: 10000; align-items: center; justify-content: center; padding: 16px;">
-        <div class="modal-box" style="background: white; border-radius: 24px; max-width: 420px; width: 100%; padding: 26px 24px 22px; box-shadow: 0 20px 60px rgba(0,0,0,0.22); text-align: center; position: relative; animation: modalPopIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);">
+        <div class="modal-box" style="background: white; border-radius: 24px; max-width: 420px; width: 100%; padding: 26px 24px 22px; box-shadow: 0 20px 60px rgba(0,0,0,0.22); text-align: center; position: relative; animation: modalPopIn 0.25s cubic-bezier(0.16, 1, 0.3, 1); overflow-y: auto !important; box-sizing: border-box;">
             
             <button type="button" onclick="closeStudentDeleteModal()" style="position: absolute; right: 16px; top: 16px; background: none; border: none; font-size: 18px; color: #94a3b8; cursor: pointer; padding: 6px; border-radius: 8px;">
                 <i class="fa-solid fa-xmark"></i>
@@ -2137,8 +2185,8 @@
     </div>
 
     <!-- Modal วางข้อมูลจาก Google Sheet / Excel -->
-    <div id="modal-import" class="modal-overlay" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); z-index: 9999; align-items: center; justify-content: center; padding: 16px;">
-        <div class="modal-box" style="background: white; border-radius: 20px; max-width: 640px; width: 100%; padding: 24px; box-shadow: 0 10px 40px rgba(0,0,0,0.15);">
+    <div id="modal-import" class="modal-overlay" onclick="if(event.target === this) closeImportModal()" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); z-index: 9999; align-items: center; justify-content: center; padding: 16px;">
+        <div class="modal-box" style="background: white; border-radius: 20px; max-width: 640px; width: 100%; padding: 24px; box-shadow: 0 10px 40px rgba(0,0,0,0.15); overflow-y: auto !important; box-sizing: border-box;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                 <h3 style="margin: 0; font-size: 17px; font-weight: 700; color: #1e293b;"><i class="fa-solid fa-file-import" style="color: #10b981;"></i> นำเข้ารายชื่อจาก Google Sheet / Excel</h3>
                 <button type="button" onclick="closeImportModal()" style="background: none; border: none; font-size: 18px; color: #94a3b8; cursor: pointer;"><i class="fa-solid fa-xmark"></i></button>
@@ -2254,7 +2302,7 @@
                         <input type="url" id="sheet-input-master" placeholder="https://docs.google.com/spreadsheets/d/..." style="width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 12px; font-family: inherit;">
                     </div>
 
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px;">
+                    <div id="sheet-link-inputs-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px;">
                         <div>
                             <label style="font-size: 11px; font-weight: 700; color: #475569; display: block; margin-bottom: 2px;">ลิงก์ ม.1 (เว้นว่างได้)</label>
                             <input type="url" id="sheet-input-m1" placeholder="URL ม.1" style="width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 12px; font-family: inherit;">
@@ -2423,7 +2471,7 @@
             </div>
 
             <!-- Modal Footer -->
-            <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 22px; border-top: 1px solid #f1f5f9; background: #ffffff;">
+            <div class="pdf-rooms-footer" style="display: flex; justify-content: space-between; align-items: center; padding: 14px 22px; border-top: 1px solid #f1f5f9; background: #ffffff;">
                 <div id="pdf-selected-rooms-count" style="font-size: 13px; font-weight: 700; color: #475569;">
                     เลือกแล้ว 0 ห้อง
                 </div>
@@ -2454,8 +2502,8 @@
                 </div>
             </div>
 
-            <div style="flex: 1; overflow-y: auto; padding: 24px 12px; display: flex; flex-direction: column; align-items: center; background: #64748b;">
-                <div id="printable-a4-area" style="width: 100%; display: flex; flex-direction: column; align-items: center;">
+            <div id="modal-print-preview-scroll" style="flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; padding: 24px 12px; display: flex; flex-direction: column; align-items: center; background: #64748b;">
+                <div id="printable-a4-area" style="min-width: fit-content; width: 100%; display: flex; flex-direction: column; align-items: center;">
                     <!-- A4 Header and Table will be injected here -->
                 </div>
             </div>
@@ -2529,6 +2577,6 @@
     <script src="documents.js?v=sbwk_v2" charset="utf-8"></script>
     
     <!-- Standalone Logic for students.html -->
-    <script src="students.js?v=sbwk_v18" charset="utf-8"></script>
+    <script src="students.js?v=sbwk_v20" charset="utf-8"></script>
 </body>
 </html>

@@ -13,9 +13,12 @@
 // Global State
 // =========================================================================
 let students = [];
+let allStudentsCache = [];
+let isSubmittingMental = false;
 window.students = students;
 window.currentMentalCategory = 1; // 1 = หมวด 1, 2 = หมวด 2, 3 = หมวด 3
 window.selectedMentalStudent = null;
+window.modalHistoryTargetStudent = null;
 window.mentalAnswersCat1 = {};
 window.mentalAnswersCat2 = {};
 window.mentalAnswersCat3 = {};
@@ -111,35 +114,82 @@ function getLocalDateString() {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-// Helper: ดึงรายชื่อนักเรียนอย่างปลอดภัยจาก master table std (กรองเด็กที่ออกแล้ว และใช้เลขที่จริง พร้อมระบบแคชในหน่วยความจำ)
-async function getStudentsSafe() {
-    if (students && students.length > 0) {
+// Helper: ดึงข้อมูลทั้งหมดจากตาราง Supabase แบบ Pagination (.range) ป้องกันการตัดข้อมูลที่ 1,000 แถว
+async function fetchAllMentalRows(db, tableName, selectCols = '*', orderCol = 'created_at', ascending = false) {
+    if (!db) return { data: [], error: new Error("No database connection") };
+    const pageSize = 1000;
+    let allRows = [];
+    let from = 0;
+    let useOrder = Boolean(orderCol);
+
+    while (true) {
+        let q = db.from(tableName).select(selectCols).range(from, from + pageSize - 1);
+        if (useOrder) {
+            q = q.order(orderCol, { ascending });
+        }
+        let { data, error } = await q;
+
+        // หากฟิลด์เรียงลำดับไม่มีอยู่จริงใน Schema ให้ลองดึงซ้ำโดยไม่ใส่ orderCol
+        if (error && useOrder) {
+            useOrder = false;
+            const retryRes = await db.from(tableName).select(selectCols).range(from, from + pageSize - 1);
+            data = retryRes.data;
+            error = retryRes.error;
+        }
+
+        if (error) {
+            return { data: allRows, error };
+        }
+        if (Array.isArray(data) && data.length > 0) {
+            allRows = allRows.concat(data);
+        }
+        if (!data || data.length < pageSize) {
+            break;
+        }
+        from += pageSize;
+    }
+
+    return { data: allRows, error: null };
+}
+
+// Helper: ดึงรายชื่อนักเรียนอย่างปลอดภัยจาก master table std (รองรับทั้งโหมดปกติและรวมนักเรียนที่ออกแล้วสำหรับรายงานย้อนหลัง)
+async function getStudentsSafe(includeInactive = false) {
+    if (includeInactive && allStudentsCache.length > 0) {
+        return allStudentsCache;
+    }
+    if (!includeInactive && students && students.length > 0) {
         return students.filter(s => String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99);
     }
     const db = getSupabaseSafe();
     if (db) {
         try {
-            const { data } = await db.from('std').select('*').order('grade').order('room').order('no');
-            if (data && data.length > 0) {
-                const activeData = data.filter(r => {
-                    const status = String(r.status || '').trim();
-                    const noNum = parseInt(r.no, 10);
-                    return status !== 'ออก' && noNum !== 99;
+            const { data, error } = await fetchAllMentalRows(db, 'std', '*', 'grade', true);
+            if (!error && Array.isArray(data) && data.length > 0) {
+                const mappedAll = data.map(r => ({
+                    studentId: String(r.student_id || '').trim(),
+                    grade: String(r.grade || '').trim(),
+                    room: String(r.room || '').trim(),
+                    no: (r.no !== undefined && r.no !== null && r.no !== '') ? (parseInt(r.no, 10) || r.no) : '',
+                    fullName: r.full_name || `${r.prefix || ''}${r.first_name || ''} ${r.last_name || ''}`.trim(),
+                    gender: r.gender || '1',
+                    status: String(r.status || 'เข้า').trim()
+                }));
+
+                mappedAll.sort((a, b) => {
+                    const ga = parseInt(String(a.grade).replace(/[^0-9]/g, ''), 10) || 0;
+                    const gb = parseInt(String(b.grade).replace(/[^0-9]/g, ''), 10) || 0;
+                    if (ga !== gb) return ga - gb;
+                    const ra = parseInt(String(a.room).replace(/[^0-9]/g, ''), 10) || 0;
+                    const rb = parseInt(String(b.room).replace(/[^0-9]/g, ''), 10) || 0;
+                    if (ra !== rb) return ra - rb;
+                    return (parseInt(a.no, 10) || 999) - (parseInt(b.no, 10) || 999);
                 });
-                const mapped = activeData.map(r => {
-                    return {
-                        studentId: String(r.student_id),
-                        grade: r.grade,
-                        room: r.room,
-                        no: parseInt(r.no, 10) || r.no,
-                        fullName: r.full_name,
-                        gender: r.gender || '1',
-                        status: r.status
-                    };
-                });
-                students = mapped;
-                window.students = mapped;
-                return mapped;
+
+                allStudentsCache = mappedAll;
+                const activeMapped = mappedAll.filter(r => r.status !== 'ออก' && Number(r.no) !== 99);
+                students = activeMapped;
+                window.students = activeMapped;
+                return includeInactive ? allStudentsCache : activeMapped;
             }
         } catch (e) {
             console.warn("getStudentsSafe error:", e);
@@ -168,6 +218,41 @@ function isRoomMatch(studentRoom, filterRoom) {
     return String(studentRoom || "").trim() === String(filterRoom || "").trim();
 }
 
+function populateReportRoomFilter() {
+    const sel = document.getElementById("report-room-select");
+    if (!sel) return;
+
+    const prevVal = sel.value || "ALL";
+    const roomSet = new Set(["1", "2", "3"]);
+
+    (allStudentsCache.length ? allStudentsCache : students).forEach(s => {
+        const cleanR = String(s.room || "").replace(/[^0-9]/g, "").trim();
+        if (cleanR) roomSet.add(cleanR);
+    });
+    (window.mentalEvalHistoryCache || []).forEach(r => {
+        const cleanR = String(r.room || "").replace(/[^0-9]/g, "").trim();
+        if (cleanR) roomSet.add(cleanR);
+    });
+
+    const sortedRooms = Array.from(roomSet).sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0));
+    sel.innerHTML = `<option value="ALL">ทุกห้อง</option>` + sortedRooms.map(r => `<option value="${r}">ห้อง ${r}</option>`).join('');
+    if (prevVal === "ALL" || roomSet.has(prevVal)) {
+        sel.value = prevVal;
+    }
+}
+
+// ปิดดรอปดาวน์ค้นหานักเรียนอัตโนมัติเมื่อคลิกนอกกรอบ
+if (!window._sbwkMentalDropdownBound) {
+    window._sbwkMentalDropdownBound = true;
+    document.addEventListener("click", (e) => {
+        const dropdown = document.getElementById("mental-student-dropdown");
+        const searchSec = document.getElementById("mental-search-section");
+        if (dropdown && searchSec && !searchSec.contains(e.target)) {
+            dropdown.style.display = "none";
+        }
+    });
+}
+
 // =========================================================================
 // สลับหมวดในแบบประเมิน (หมวด 1, หมวด 2, หมวด 3)
 // =========================================================================
@@ -192,14 +277,17 @@ window.switchMentalCategory = function(catNum) {
     if (v3) v3.style.display = (catNum === 3) ? "block" : "none";
 
     const titleEl = document.getElementById("header-page-title");
+    const secReport = document.getElementById("section-report-wrapper");
+    const isEvalVisible = !secReport || secReport.style.display === "none";
+
     if (catNum === 1) {
-        if (titleEl) titleEl.innerText = "แบบประเมินความเครียดและอารมณ์ซึมเศร้า";
+        if (titleEl && isEvalVisible) titleEl.innerText = "🧠 แบบประเมินความเครียดและอารมณ์ซึมเศร้า";
         renderMentalQuestionsCat1();
     } else if (catNum === 2) {
-        if (titleEl) titleEl.innerText = "แบบประเมิน SDQ";
+        if (titleEl && isEvalVisible) titleEl.innerText = "📊 แบบประเมิน SDQ";
         renderMentalQuestionsCat2();
     } else if (catNum === 3) {
-        if (titleEl) titleEl.innerText = "แบบประเมินความเสี่ยงต่อการทำร้ายตนเอง";
+        if (titleEl && isEvalVisible) titleEl.innerText = "🛡️ แบบประเมินความเสี่ยงต่อการทำร้ายตนเอง";
         renderMentalQuestionsCat3();
     }
     updateStudentCardDisplay();
@@ -313,7 +401,27 @@ function renderMentalQuestionsCat1() {
     const container = document.getElementById("mental-questions-cat1-container");
     if (!container) return;
 
-    let html = "";
+    const cat1Options = [
+        { score: 0, label: "แทบไม่มี" },
+        { score: 1, label: "เป็นบางครั้ง" },
+        { score: 2, label: "เป็นบ่อย" },
+        { score: 3, label: "เป็นประจำ" }
+    ];
+
+    let html = `
+        <div style="background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 14px; padding: 11px 13px; margin-bottom: 14px; color: #4c1d95;">
+            <div style="font-size: 13px; line-height: 1.45; margin-bottom: 8px; display: flex; align-items: flex-start; gap: 7px;">
+                <i class="fa-solid fa-circle-info" style="color: #6366f1; margin-top: 3px; flex-shrink: 0;"></i>
+                <span><strong>คำชี้แจง:</strong> ในช่วง 2 สัปดาห์ที่ผ่านมา รวมถึงวันนี้ ท่านมีอาการเหล่านี้บ่อยเพียงใด</span>
+            </div>
+            <div class="mental-cat1-legend-grid">
+                <div class="mental-legend-pill"><strong>แทบไม่มี</strong><span>ไม่มีอาการเลย</span></div>
+                <div class="mental-legend-pill"><strong>เป็นบางครั้ง</strong><span>1–7 วัน</span></div>
+                <div class="mental-legend-pill"><strong>เป็นบ่อย</strong><span>เกิน 7 วัน</span></div>
+                <div class="mental-legend-pill"><strong>เป็นประจำ</strong><span>เกือบทุกวัน</span></div>
+            </div>
+        </div>
+    `;
     MENTAL_QUESTIONS_CAT1.forEach((qText, idx) => {
         const currentVal = window.mentalAnswersCat1[idx];
         html += `
@@ -327,10 +435,10 @@ function renderMentalQuestionsCat1() {
                     </div>
                 </div>
                 
-                <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;">
-                    ${[0, 1, 2, 3].map(score => `
-                        <button type="button" class="mental-option-btn ${currentVal === score ? 'active' : ''}" onclick="setMentalAnswerCat1(${idx}, ${score})" style="padding: 10px 0; border-radius: 12px; font-weight: 700; font-size: 15px; border: 1px solid ${currentVal === score ? '#5850ec' : '#e2e8f0'}; background: ${currentVal === score ? '#5850ec' : '#f8fafc'}; color: ${currentVal === score ? '#ffffff' : '#475569'}; cursor: pointer; transition: 0.15s; box-shadow: ${currentVal === score ? '0 4px 12px rgba(88,80,236,0.3)' : 'none'};">
-                            ${score}
+                <div class="mental-cat1-options">
+                    ${cat1Options.map(opt => `
+                        <button type="button" class="mental-option-btn ${currentVal === opt.score ? 'active' : ''}" onclick="setMentalAnswerCat1(${idx}, ${opt.score})" style="padding: 10px 4px; border-radius: 12px; font-weight: 700; font-size: 13px; border: 1px solid ${currentVal === opt.score ? '#5850ec' : '#e2e8f0'}; background: ${currentVal === opt.score ? '#5850ec' : '#f8fafc'}; color: ${currentVal === opt.score ? '#ffffff' : '#475569'}; cursor: pointer; transition: 0.15s; box-shadow: ${currentVal === opt.score ? '0 4px 12px rgba(88,80,236,0.3)' : 'none'}; display: flex; align-items: center; justify-content: center; line-height: 1.25;">
+                            <span>${opt.label}</span>
                         </button>
                     `).join('')}
                 </div>
@@ -374,11 +482,11 @@ function renderMentalQuestionsCat2() {
                     </div>
                 </div>
                 
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
+                <div class="mental-cat2-options">
                     ${[
-                        { score: 0, label: "0 (ไม่จริง)" },
-                        { score: 1, label: "1 (บางครั้ง)" },
-                        { score: 2, label: "2 (จริงแท้)" }
+                        { score: 0, label: "ไม่จริง" },
+                        { score: 1, label: "บางครั้ง" },
+                        { score: 2, label: "จริงแท้" }
                     ].map(opt => `
                         <button type="button" class="mental-option-btn ${currentVal === opt.score ? 'active' : ''}" onclick="setMentalAnswerCat2(${idx}, ${opt.score})" style="padding: 10px 0; border-radius: 12px; font-weight: 700; font-size: 13px; border: 1px solid ${currentVal === opt.score ? '#5850ec' : '#e2e8f0'}; background: ${currentVal === opt.score ? '#5850ec' : '#f8fafc'}; color: ${currentVal === opt.score ? '#ffffff' : '#475569'}; cursor: pointer; transition: 0.15s; box-shadow: ${currentVal === opt.score ? '0 4px 12px rgba(88,80,236,0.3)' : 'none'};">
                             ${opt.label}
@@ -425,7 +533,7 @@ function renderMentalQuestionsCat3() {
                     </div>
                 </div>
                 
-                <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;">
+                <div class="mental-cat3-options">
                     <button type="button" class="mental-option-btn ${currentVal === 0 ? 'active' : ''}" onclick="setMentalAnswerCat3(${idx}, 0)" style="padding: 10px 0; border-radius: 12px; font-weight: 700; font-size: 14px; border: 1px solid ${currentVal === 0 ? '#5850ec' : '#e2e8f0'}; background: ${currentVal === 0 ? '#5850ec' : '#f8fafc'}; color: ${currentVal === 0 ? '#ffffff' : '#475569'}; cursor: pointer; transition: 0.15s; box-shadow: ${currentVal === 0 ? '0 4px 12px rgba(88,80,236,0.3)' : 'none'};">
                         ไม่มี
                     </button>
@@ -543,8 +651,47 @@ function saveMentalLocalBackup(record) {
 // ส่งแบบประเมินแต่ละหมวดลง Supabase Database
 // =========================================================================
 
+// Helper: ระบุชื่อผู้บันทึก (หากครูเข้าสู่ระบบใช้ชื่อครู หากนักเรียนประเมินเองระบุ "นักเรียนประเมินตนเอง")
+function getMentalRecorderName() {
+    const activeUser = (typeof getMentalLoggedInUser === "function")
+        ? getMentalLoggedInUser()
+        : (typeof loggedInUser !== "undefined" ? loggedInUser : null);
+    return (activeUser && activeUser.name) ? activeUser.name : "นักเรียนประเมินตนเอง";
+}
+
+// Helper: ป้องกันการกดปุ่มส่งแบบประเมินซ้ำระหว่างบันทึกข้อมูล
+function setMentalSubmitBusy(catNum, isBusy) {
+    isSubmittingMental = isBusy;
+    const btn = document.getElementById(`btn-submit-cat${catNum}`);
+    if (btn) {
+        btn.disabled = isBusy;
+        btn.style.opacity = isBusy ? "0.65" : "1";
+        btn.style.cursor = isBusy ? "not-allowed" : "pointer";
+    }
+    if (typeof setLoader === "function") {
+        setLoader(isBusy, "กำลังบันทึกข้อมูลลงฐานข้อมูล...");
+    }
+}
+
+// Helper: คำนวณสถานะ 5 ด้านของ SDQ ด้วยเกณฑ์มาตรฐานเดียวกัน (เกณฑ์นักเรียนประเมินตนเอง กรมสุขภาพจิต)
+function computeSdqSubscales(emotionalScore, conductScore, hyperactivityScore, peerScore, prosocialScore) {
+    const em = Number(emotionalScore) || 0;
+    const cd = Number(conductScore) || 0;
+    const hy = Number(hyperactivityScore) || 0;
+    const pe = Number(peerScore) || 0;
+    const pro = Number(prosocialScore) || 0;
+    return {
+        emotional: { score: em, status: em >= 7 ? "PROBLEM" : (em >= 6 ? "RISK" : "NORMAL"), label: "ด้านอารมณ์" },
+        conduct: { score: cd, status: cd >= 5 ? "PROBLEM" : (cd >= 4 ? "RISK" : "NORMAL"), label: "ด้านความประพฤติ" },
+        hyperactivity: { score: hy, status: hy >= 7 ? "PROBLEM" : (hy >= 6 ? "RISK" : "NORMAL"), label: "ด้านสมาธิสั้น/ไม่อยู่นิ่ง" },
+        peer: { score: pe, status: pe >= 6 ? "PROBLEM" : (pe >= 4 ? "RISK" : "NORMAL"), label: "ด้านเพื่อน" },
+        prosocial: { score: pro, status: pro <= 4 ? "PROBLEM" : (pro <= 5 ? "RISK" : "NORMAL"), label: "ด้านสัมพันธภาพ" }
+    };
+}
+
 // ส่งแบบประเมิน หมวด 1 (ความเครียด & ซึมเศร้า -> stress_eval)
 window.submitMentalCat1 = async function() {
+    if (isSubmittingMental) return;
     if (!window.selectedMentalStudent) {
         if (typeof showToast === "function") showToast("กรุณาเลือกนักเรียนก่อนส่งแบบประเมิน", "warning");
         return;
@@ -566,7 +713,7 @@ window.submitMentalCat1 = async function() {
     let depressionText = depressionScore < 7 ? "ปกติ" : (depressionScore <= 12 ? "ซึมเศร้าปานกลาง" : "ซึมเศร้ารุนแรง");
 
     const dateStr = getLocalDateString();
-    const teacherName = (typeof loggedInUser !== "undefined" && loggedInUser) ? loggedInUser.name : "ครูผู้ประเมิน";
+    const teacherName = getMentalRecorderName();
     const sId = String(window.selectedMentalStudent.studentId);
     const rowId = `STRESS_${Date.now()}_${sId}`;
 
@@ -600,8 +747,7 @@ window.submitMentalCat1 = async function() {
         return;
     }
 
-    if (typeof showToast === "function") showToast("กำลังบันทึกลงฐานข้อมูล...", "info");
-
+    setMentalSubmitBusy(1, true);
     try {
         const { error } = await safeInsertMentalRecord(db, 'stress_eval', payload);
         if (error) throw error;
@@ -609,16 +755,19 @@ window.submitMentalCat1 = async function() {
         if (typeof showToast === "function") showToast("บันทึกข้อมูลแบบประเมินหมวด 1 เรียบร้อย ⚡", "success");
         window.mentalAnswersCat1 = {};
         renderMentalQuestionsCat1();
-        openStudentHistoryModal();
+        await openStudentHistoryModal();
     } catch (err) {
         console.error("submitMentalCat1 error:", err);
         alert(`❌ ไม่สามารถบันทึกลงฐานข้อมูลได้:\n\n${err.message || err}`);
         if (typeof showToast === "function") showToast("เกิดข้อผิดพลาดในการบันทึก", "error");
+    } finally {
+        setMentalSubmitBusy(1, false);
     }
 };
 
 // ส่งแบบประเมิน หมวด 2 (SDQ 25 ข้อ -> sdq_eval)
 window.submitMentalCat2 = async function() {
+    if (isSubmittingMental) return;
     if (!window.selectedMentalStudent) {
         if (typeof showToast === "function") showToast("กรุณาเลือกนักเรียนก่อนส่งแบบประเมิน", "warning");
         return;
@@ -660,16 +809,10 @@ window.submitMentalCat2 = async function() {
         overallTitle = "กลุ่มเสี่ยง";
     }
 
-    const subscalesObj = {
-        emotional: { score: emotionalScore, status: emotionalScore >= 7 ? "PROBLEM" : (emotionalScore >= 5 ? "RISK" : "NORMAL") },
-        conduct: { score: conductScore, status: conductScore >= 5 ? "PROBLEM" : (conductScore >= 4 ? "RISK" : "NORMAL") },
-        hyperactivity: { score: hyperactivityScore, status: hyperactivityScore >= 7 ? "PROBLEM" : (hyperactivityScore >= 6 ? "RISK" : "NORMAL") },
-        peer: { score: peerScore, status: peerScore >= 6 ? "PROBLEM" : (peerScore >= 4 ? "RISK" : "NORMAL") },
-        prosocial: { score: prosocialScore, status: prosocialScore <= 4 ? "PROBLEM" : (prosocialScore <= 5 ? "RISK" : "NORMAL") }
-    };
+    const subscalesObj = computeSdqSubscales(emotionalScore, conductScore, hyperactivityScore, peerScore, prosocialScore);
 
     const dateStr = getLocalDateString();
-    const teacherName = (typeof loggedInUser !== "undefined" && loggedInUser) ? loggedInUser.name : "ครูผู้ประเมิน";
+    const teacherName = getMentalRecorderName();
     const sId = String(window.selectedMentalStudent.studentId);
     const rowId = `SDQ_${Date.now()}_${sId}`;
 
@@ -707,8 +850,7 @@ window.submitMentalCat2 = async function() {
         return;
     }
 
-    if (typeof showToast === "function") showToast("กำลังบันทึกลงฐานข้อมูล...", "info");
-
+    setMentalSubmitBusy(2, true);
     try {
         const { error } = await safeInsertMentalRecord(db, 'sdq_eval', payload);
         if (error) throw error;
@@ -716,16 +858,19 @@ window.submitMentalCat2 = async function() {
         if (typeof showToast === "function") showToast("บันทึกข้อมูลแบบประเมิน SDQ เรียบร้อย ⚡", "success");
         window.mentalAnswersCat2 = {};
         renderMentalQuestionsCat2();
-        openStudentHistoryModal();
+        await openStudentHistoryModal();
     } catch (err) {
         console.error("submitMentalCat2 error:", err);
         alert(`❌ ไม่สามารถบันทึกลงฐานข้อมูลได้:\n\n${err.message || err}`);
         if (typeof showToast === "function") showToast("เกิดข้อผิดพลาดในการบันทึก", "error");
+    } finally {
+        setMentalSubmitBusy(2, false);
     }
 };
 
 // ส่งแบบประเมิน หมวด 3 (ทำร้ายตนเอง 8Q -> suicide_eval)
 window.submitMentalCat3 = async function() {
+    if (isSubmittingMental) return;
     if (!window.selectedMentalStudent) {
         if (typeof showToast === "function") showToast("กรุณาเลือกนักเรียนก่อนส่งแบบประเมิน", "warning");
         return;
@@ -758,7 +903,7 @@ window.submitMentalCat3 = async function() {
     }
 
     const dateStr = getLocalDateString();
-    const teacherName = (typeof loggedInUser !== "undefined" && loggedInUser) ? loggedInUser.name : "ครูผู้ประเมิน";
+    const teacherName = getMentalRecorderName();
     const sId = String(window.selectedMentalStudent.studentId);
     const rowId = `SUICIDE_${Date.now()}_${sId}`;
 
@@ -790,8 +935,7 @@ window.submitMentalCat3 = async function() {
         return;
     }
 
-    if (typeof showToast === "function") showToast("กำลังบันทึกลงฐานข้อมูล...", "info");
-
+    setMentalSubmitBusy(3, true);
     try {
         const { error } = await safeInsertMentalRecord(db, 'suicide_eval', payload);
         if (error) throw error;
@@ -799,11 +943,13 @@ window.submitMentalCat3 = async function() {
         if (typeof showToast === "function") showToast("บันทึกข้อมูลแบบประเมินหมวด 3 เรียบร้อย ⚡", "success");
         window.mentalAnswersCat3 = {};
         renderMentalQuestionsCat3();
-        openStudentHistoryModal();
+        await openStudentHistoryModal();
     } catch (err) {
         console.error("submitMentalCat3 error:", err);
         alert(`❌ ไม่สามารถบันทึกลงฐานข้อมูลได้:\n\n${err.message || err}`);
         if (typeof showToast === "function") showToast("เกิดข้อผิดพลาดในการบันทึก", "error");
+    } finally {
+        setMentalSubmitBusy(3, false);
     }
 };
 
@@ -953,33 +1099,38 @@ window.setModalHistoryCat = function(cat) {
     renderModalHistoryList();
 };
 
-window.openStudentHistoryModal = async function() {
-    if (!window.selectedMentalStudent) {
+window.openStudentHistoryModal = async function(targetStudentObj = null) {
+    const st = targetStudentObj || window.selectedMentalStudent;
+    if (!st) {
         if (typeof showToast === "function") showToast("กรุณาเลือกนักเรียนก่อนเปิดดูประวัติ", "warning");
         return;
     }
 
-    const st = window.selectedMentalStudent;
-    const isMale = (st.prefix || st.fullName || "").includes("ด.ช.") || (st.prefix || st.fullName || "").includes("นาย");
+    window.modalHistoryTargetStudent = st;
+    const displayName = st.fullName || st.name || st.studentId || '-';
+    const isMale = (st.prefix || displayName).includes("ด.ช.") || (st.prefix || displayName).includes("นาย");
     
     // อัปเดตหัวข้อข้อมูลนักเรียนใน Modal
     const rawGrade = String(st.grade || "").trim();
-    const displayGrade = rawGrade.startsWith("ม.") ? rawGrade : `ม.${rawGrade}`;
+    const displayGrade = rawGrade ? (rawGrade.startsWith("ม.") ? rawGrade : `ม.${rawGrade}`) : '-';
+    const gradeRoomText = (rawGrade && st.room && st.room !== '-') ? `${displayGrade}/${st.room}` : displayGrade;
     
-    if (document.getElementById("modal-history-name")) document.getElementById("modal-history-name").innerText = st.fullName || st.name;
-    if (document.getElementById("modal-history-meta")) document.getElementById("modal-history-meta").innerText = `ชั้น ${displayGrade}/${st.room} | เลขที่ ${st.no || '-'} | รหัส ${st.studentId}`;
+    if (document.getElementById("modal-history-name")) document.getElementById("modal-history-name").innerText = displayName;
+    if (document.getElementById("modal-history-meta")) document.getElementById("modal-history-meta").innerText = `ชั้น ${gradeRoomText} | เลขที่ ${st.no || '-'} | รหัส ${st.studentId}`;
     
     const avatarEl = document.querySelector("#modal-mental-student-history .modal-box div[style*='font-size: 26px']");
     if (avatarEl) avatarEl.innerText = isMale ? "👦" : "👧";
 
-    // โหลดข้อมูลล่าสุดจาก Supabase จริง
-    await loadAllMentalRecords();
+    // โหลดข้อมูลล่าสุดจาก Supabase จริง (ข้ามโหลดซ้ำถ้าเพิ่งเปิดจากหน้ารายงานที่เพิ่งโหลดแล้ว)
+    if (!targetStudentObj || !window.mentalEvalHistoryCache || window.mentalEvalHistoryCache.length === 0) {
+        await loadAllMentalRecords();
+    }
 
     // เปิดหมวดตามหมวดปัจจุบันที่กำลังใช้งาน (หรือหมวดที่เปิดอยู่ในหน้ารายงาน)
     let initialCat = window.currentMentalCategory || 1;
     const repSec = document.getElementById("section-report-wrapper");
     if (repSec && repSec.style.display !== "none") {
-        const activeRepCat = window.reportActiveCategory || document.getElementById("report-category-select")?.value || "";
+        const activeRepCat = window.reportActiveCategory || "";
         if (activeRepCat === "SDQ" || activeRepCat === 2 || activeRepCat === "2") initialCat = 2;
         else if (activeRepCat === "SUICIDE" || activeRepCat === 3 || activeRepCat === "3") initialCat = 3;
         else if (activeRepCat === "STRESS" || activeRepCat === 1 || activeRepCat === "1") initialCat = 1;
@@ -1072,24 +1223,29 @@ function toThaiMentalText(type, rawVal) {
 }
 
 function getRecordSdqSubscales(r) {
-    if (r.subscales && r.subscales.emotional) {
-        return r.subscales;
+    // กรณีมี emotional_score, conduct_score เก็บไว้ ใช้เกณฑ์คำนวณกลางเพื่อให้สอดคล้องกันทั้งระบบ
+    if (r.emotional_score !== undefined && r.conduct_score !== undefined) {
+        return computeSdqSubscales(
+            r.emotional_score,
+            r.conduct_score,
+            r.hyperactivity_score,
+            r.peer_score,
+            r.prosocial_score
+        );
     }
 
-    // กรณีมี emotional_score, conduct_score เก็บไว้
-    if (r.emotional_score !== undefined && r.conduct_score !== undefined) {
-        const em = Number(r.emotional_score) || 0;
-        const cd = Number(r.conduct_score) || 0;
-        const hy = Number(r.hyperactivity_score) || 0;
-        const pe = Number(r.peer_score) || 0;
-        const pro = Number(r.prosocial_score) || 0;
-        return {
-            emotional: { score: em, status: em >= 7 ? "PROBLEM" : (em >= 6 ? "RISK" : "NORMAL"), label: "ด้านอารมณ์" },
-            conduct: { score: cd, status: cd >= 5 ? "PROBLEM" : (cd >= 4 ? "RISK" : "NORMAL"), label: "ด้านความประพฤติ" },
-            hyperactivity: { score: hy, status: hy >= 7 ? "PROBLEM" : (hy >= 6 ? "RISK" : "NORMAL"), label: "ด้านสมาธิสั้น/ไม่อยู่นิ่ง" },
-            peer: { score: pe, status: pe >= 6 ? "PROBLEM" : (pe >= 4 ? "RISK" : "NORMAL"), label: "ด้านเพื่อน" },
-            prosocial: { score: pro, status: pro <= 4 ? "PROBLEM" : (pro <= 5 ? "RISK" : "NORMAL"), label: "ด้านสัมพันธภาพ" }
-        };
+    if (r.subscales && r.subscales.emotional) {
+        const s = r.subscales;
+        if (s.emotional.score !== undefined && s.conduct?.score !== undefined) {
+            return computeSdqSubscales(
+                s.emotional.score,
+                s.conduct.score,
+                s.hyperactivity?.score,
+                s.peer?.score,
+                s.prosocial?.score
+            );
+        }
+        return r.subscales;
     }
 
     // กรณีมี answers 25 ข้อ
@@ -1110,13 +1266,7 @@ function getRecordSdqSubscales(r) {
         const pe = getVal(5) + getVal(10, true) + getVal(13, true) + getVal(18) + getVal(22);
         const pro = getVal(0) + getVal(3) + getVal(8) + getVal(16) + getVal(19);
 
-        return {
-            emotional: { score: em, status: em >= 7 ? "PROBLEM" : (em >= 6 ? "RISK" : "NORMAL"), label: "ด้านอารมณ์" },
-            conduct: { score: cd, status: cd >= 5 ? "PROBLEM" : (cd >= 4 ? "RISK" : "NORMAL"), label: "ด้านความประพฤติ" },
-            hyperactivity: { score: hy, status: hy >= 7 ? "PROBLEM" : (hy >= 6 ? "RISK" : "NORMAL"), label: "ด้านสมาธิสั้น/ไม่อยู่นิ่ง" },
-            peer: { score: pe, status: pe >= 6 ? "PROBLEM" : (pe >= 4 ? "RISK" : "NORMAL"), label: "ด้านเพื่อน" },
-            prosocial: { score: pro, status: pro <= 4 ? "PROBLEM" : (pro <= 5 ? "RISK" : "NORMAL"), label: "ด้านสัมพันธภาพ" }
-        };
+        return computeSdqSubscales(em, cd, hy, pe, pro);
     }
 
     return null;
@@ -1148,8 +1298,8 @@ function renderSdqSubscaleBadge(h, key, title) {
 }
 
 function renderModalHistoryList() {
-    if (!window.selectedMentalStudent) return;
-    const st = window.selectedMentalStudent;
+    const st = window.modalHistoryTargetStudent || window.selectedMentalStudent;
+    if (!st) return;
     const activeCat = window.modalHistoryActiveCat || 1;
 
     let historyList = (window.mentalEvalHistoryCache || []).filter(r => String(r.student_id) === String(st.studentId));
@@ -1218,37 +1368,25 @@ function renderModalHistoryList() {
         if (isCat1) {
             const bSt = getThaiMentalBadge("STRESS", h.st5_result);
             const bDep = getThaiMentalBadge("DEPRESSION", h.depression_result);
-            const stScore = (h.st5_score !== undefined && h.st5_score !== null) ? h.st5_score : (h.total_score || '-');
-            const depScore = (h.depression_score !== undefined && h.depression_score !== null) ? h.depression_score : '-';
 
             detailScoresHtml = `
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px;">
-                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px;">
-                        <div style="font-size: 11px; color: #64748b; margin-bottom: 3px; font-weight: 600;">ความเครียด (ST-5)</div>
-                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-                            <span style="font-size: 12.5px; font-weight: 800; color: #1e293b;">${stScore} คะแนน</span>
-                            <span style="background: ${bSt.bg}; color: ${bSt.color}; border: 1px solid ${bSt.border}; padding: 2px 6px; border-radius: 6px; font-weight: 700; font-size: 10.5px;">${bSt.text}</span>
-                        </div>
+                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                        <span style="font-size: 11.5px; color: #64748b; font-weight: 600;">ความเครียด</span>
+                        <span style="background: ${bSt.bg}; color: ${bSt.color}; border: 1px solid ${bSt.border}; padding: 3px 8px; border-radius: 6px; font-weight: 700; font-size: 11px; white-space: nowrap;">${bSt.text}</span>
                     </div>
-                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px;">
-                        <div style="font-size: 11px; color: #64748b; margin-bottom: 3px; font-weight: 600;">ภาวะซึมเศร้า (8Q)</div>
-                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-                            <span style="font-size: 12.5px; font-weight: 800; color: #1e293b;">${depScore} คะแนน</span>
-                            <span style="background: ${bDep.bg}; color: ${bDep.color}; border: 1px solid ${bDep.border}; padding: 2px 6px; border-radius: 6px; font-weight: 700; font-size: 10.5px;">${bDep.text}</span>
-                        </div>
+                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                        <span style="font-size: 11.5px; color: #64748b; font-weight: 600;">ซึมเศร้า</span>
+                        <span style="background: ${bDep.bg}; color: ${bDep.color}; border: 1px solid ${bDep.border}; padding: 3px 8px; border-radius: 6px; font-weight: 700; font-size: 11px; white-space: nowrap;">${bDep.text}</span>
                     </div>
                 </div>
             `;
         } else if (isCat2) {
             const bTotal = getThaiMentalBadge("SDQ", h.sdq_result || h.risk_level);
-            const totalScore = (h.total_score !== undefined && h.total_score !== null) ? h.total_score : '-';
 
             detailScoresHtml = `
                 <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
-                    <div>
-                        <span style="font-size: 12px; font-weight: 700; color: #1e293b;">ผลรวม 4 ด้าน (จุดอ่อน):</span>
-                        <span style="font-size: 12px; font-weight: 800; color: #4338ca; margin-left: 4px;">${totalScore} คะแนน</span>
-                    </div>
+                    <span style="font-size: 12px; font-weight: 700; color: #1e293b;">ผลรวม 4 ด้าน (พฤติกรรม)</span>
                     <span style="background: ${bTotal.bg}; color: ${bTotal.color}; border: 1px solid ${bTotal.border}; padding: 3px 8px; border-radius: 6px; font-weight: 700; font-size: 11px;">${bTotal.text}</span>
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px;">
@@ -1263,15 +1401,11 @@ function renderModalHistoryList() {
             `;
         } else if (isCat3) {
             const bRisk = getThaiMentalBadge("SUICIDE", h.risk_level || h.risk_title);
-            const sScore = (h.total_score !== undefined && h.total_score !== null) ? h.total_score : '-';
 
             detailScoresHtml = `
-                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 12px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">
-                    <div>
-                        <div style="font-size: 11px; color: #64748b; font-weight: 600;">ความเสี่ยงต่อการทำร้ายตนเอง</div>
-                        <div style="font-size: 13px; font-weight: 800; color: #1e293b; margin-top: 2px;">คะแนน: ${sScore} คะแนน</div>
-                    </div>
-                    <span style="background: ${bRisk.bg}; color: ${bRisk.color}; border: 1px solid ${bRisk.border}; padding: 4px 10px; border-radius: 8px; font-weight: 800; font-size: 11.5px;">${bRisk.text}</span>
+                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 9px 12px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                    <div style="font-size: 12px; color: #475569; font-weight: 600;">ระดับความเสี่ยงต่อการทำร้ายตนเอง</div>
+                    <span style="background: ${bRisk.bg}; color: ${bRisk.color}; border: 1px solid ${bRisk.border}; padding: 4px 10px; border-radius: 8px; font-weight: 800; font-size: 11.5px; white-space: nowrap;">${bRisk.text}</span>
                 </div>
             `;
         }
@@ -1320,176 +1454,214 @@ window.closeStudentHistoryModal = function() {
 // หน้ารายงานผลการประเมิน (Evaluation Report & Dashboard)
 // =========================================================================
 window.initReportView = async function() {
-    await loadAllMentalRecords();
-    renderReportDashboard();
+    if (typeof setLoader === "function") setLoader(true, "กำลังโหลดข้อมูลรายงาน...");
+    try {
+        await loadAllMentalRecords();
+        renderReportDashboard();
+    } finally {
+        if (typeof setLoader === "function") setLoader(false);
+    }
 };
 
 async function loadAllMentalRecords() {
     window.mentalEvalHistoryCache = [];
 
     const db = getSupabaseSafe();
-    if (db) {
-        try {
-            const [stressRes, sdqRes, suicideRes] = await Promise.all([
-                db.from('stress_eval').select('*').order('created_at', { ascending: false }),
-                db.from('sdq_eval').select('*').order('created_at', { ascending: false }),
-                db.from('suicide_eval').select('*').order('created_at', { ascending: false })
-            ]);
+    if (!db) {
+        if (typeof showToast === "function") showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้", "error");
+        return;
+    }
 
-            const stdList = await getStudentsSafe();
-            const fromCloud = [];
+    try {
+        const [stressRes, sdqRes, suicideRes, stdList] = await Promise.all([
+            fetchAllMentalRows(db, 'stress_eval', '*', 'created_at', false),
+            fetchAllMentalRows(db, 'sdq_eval', '*', 'created_at', false),
+            fetchAllMentalRows(db, 'suicide_eval', '*', 'created_at', false),
+            getStudentsSafe(true)
+        ]);
 
-            let localBackups = [];
-            try {
-                localBackups = JSON.parse(localStorage.getItem("sbwk_mental_local_backup") || "[]");
-            } catch (e) {}
+        const hasStressErr = Boolean(stressRes.error);
+        const hasSdqErr = Boolean(sdqRes.error);
+        const hasSuicideErr = Boolean(suicideRes.error);
 
-            // 1. stress_eval (หมวด 1)
-            (stressRes.data || []).forEach(d => {
-                const st = stdList.find(s => String(s.studentId) === String(d.student_id));
-                const matchLocal = localBackups.find(b => b.id === d.id || (b.student_id === d.student_id && b.eval_date === d.eval_date));
-                const depScore = (d.depression_score !== undefined && d.depression_score !== null) ? d.depression_score : (matchLocal ? matchLocal.depression_score : 0);
-                
-                let rawSt = d.stress_level || (matchLocal ? matchLocal.stress_level : '');
-                if (!rawSt) {
-                    const sc = d.stress_score || 0;
-                    rawSt = sc <= 4 ? "ปกติ" : (sc <= 7 ? "เครียดปานกลาง" : "เครียดสูง");
-                }
-                const stBadge = getThaiMentalBadge("STRESS", rawSt);
-
-                let rawDep = d.depression_level || (matchLocal ? matchLocal.depression_level : '');
-                if (!rawDep) {
-                    rawDep = depScore < 7 ? "ปกติ" : (depScore <= 12 ? "ซึมเศร้าปานกลาง" : "ซึมเศร้ารุนแรง");
-                }
-                const depBadge = getThaiMentalBadge("DEPRESSION", rawDep);
-
-                // คำนวณความเสี่ยงที่ต้องเฝ้าระวังความคิดทำร้ายตนเอง:
-                // จะต้องไม่ใช่ผล "ปกติ" และมีคะแนนซึมเศร้า >= 7 หรือมีระดับซึมเศร้าปานกลาง/รุนแรง
-                const isNormalDep = (depBadge.text === "ปกติ");
-                let isQ14 = false;
-                if (!isNormalDep) {
-                    if (d.q14_risk === true || d.q14_risk === "true" || d.q14_risk === 1) {
-                        isQ14 = true;
-                    } else if (matchLocal && (matchLocal.q14_risk === true || matchLocal.q14_risk === "true")) {
-                        isQ14 = true;
-                    } else if (Number(depScore) >= 7 || depBadge.text.includes("รุนแรง") || depBadge.text.includes("ปานกลาง")) {
-                        isQ14 = true;
-                    }
-                }
-
-                fromCloud.push({
-                    student_id: String(d.student_id),
-                    student_name: st ? (st.fullName || st.name) : (d.student_id || '-'),
-                    grade: st ? st.grade : '-',
-                    room: st ? st.room : '-',
-                    no: st ? st.no : '-',
-                    date: d.eval_date || (d.created_at ? d.created_at.split('T')[0] : ''),
-                    eval_type: "STRESS_DEPRESSION",
-                    st5_score: d.stress_score || 0,
-                    st5_result: stBadge.text,
-                    depression_score: depScore,
-                    depression_result: depBadge.text,
-                    q14_risk: isQ14,
-                    total_score: (d.stress_score || 0) + (depScore || 0),
-                    risk_level: `${stBadge.text} / ${depBadge.text}`,
-                    evaluator_name: d.recorder || '',
-                    created_at: d.created_at || ''
-                });
+        if (hasStressErr || hasSdqErr || hasSuicideErr) {
+            console.warn("[Mental] Partial or full fetch error:", {
+                stress: stressRes.error,
+                sdq: sdqRes.error,
+                suicide: suicideRes.error
             });
-
-            // 2. sdq_eval (หมวด 2)
-            (sdqRes.data || []).forEach(d => {
-                const st = stdList.find(s => String(s.studentId) === String(d.student_id));
-                const matchLocal = localBackups.find(b => b.id === d.id || (b.student_id === d.student_id && b.eval_date === d.eval_date));
-
-                const emScore = d.emotional_score !== undefined ? d.emotional_score : (matchLocal ? matchLocal.emotional_score : undefined);
-                const cdScore = d.conduct_score !== undefined ? d.conduct_score : (matchLocal ? matchLocal.conduct_score : undefined);
-                const hyScore = d.hyperactivity_score !== undefined ? d.hyperactivity_score : (matchLocal ? matchLocal.hyperactivity_score : undefined);
-                const peScore = d.peer_score !== undefined ? d.peer_score : (matchLocal ? matchLocal.peer_score : undefined);
-                const proScore = d.prosocial_score !== undefined ? d.prosocial_score : (matchLocal ? matchLocal.prosocial_score : undefined);
-                const subs = d.subscales || (matchLocal ? matchLocal.subscales : null);
-                const answersObj = d.answers || (matchLocal ? matchLocal.answers : null);
-
-                let rawOverall = d.overall_title || d.overall_status || (matchLocal ? (matchLocal.overall_title || matchLocal.overall_status) : '');
-                if (!rawOverall) {
-                    const tot = d.total_score || 0;
-                    rawOverall = tot >= 20 ? "มีปัญหา" : (tot >= 16 ? "กลุ่มเสี่ยง" : "ปกติ");
-                }
-                const sdqBadge = getThaiMentalBadge("SDQ", rawOverall);
-
-                let rawPro = "ปกติ";
-                if (proScore !== undefined && proScore !== null) {
-                    rawPro = proScore <= 4 ? "มีปัญหา" : (proScore <= 5 ? "กลุ่มเสี่ยง" : "ปกติ");
-                } else if (subs && subs.prosocial) {
-                    rawPro = subs.prosocial.status;
-                }
-                const proBadge = getThaiMentalBadge("PROSOCIAL", rawPro);
-
-                fromCloud.push({
-                    student_id: String(d.student_id),
-                    student_name: st ? (st.fullName || st.name) : (d.student_id || '-'),
-                    grade: st ? st.grade : '-',
-                    room: st ? st.room : '-',
-                    no: st ? st.no : '-',
-                    date: d.eval_date || (d.created_at ? d.created_at.split('T')[0] : ''),
-                    eval_type: "SDQ",
-                    total_score: d.total_score || 0,
-                    sdq_result: sdqBadge.text,
-                    prosocial_score: proScore,
-                    emotional_score: emScore,
-                    conduct_score: cdScore,
-                    hyperactivity_score: hyScore,
-                    peer_score: peScore,
-                    subscales: subs,
-                    answers: answersObj,
-                    prosocial_result: proBadge.text,
-                    risk_level: sdqBadge.text,
-                    evaluator_name: d.recorder || '',
-                    created_at: d.created_at || ''
-                });
-            });
-
-            // 3. suicide_eval (หมวด 3)
-            (suicideRes.data || []).forEach(d => {
-                const st = stdList.find(s => String(s.studentId) === String(d.student_id));
-                const matchLocal = localBackups.find(b => b.id === d.id || (b.student_id === d.student_id && b.eval_date === d.eval_date));
-                const totScore = (d.total_score !== undefined && d.total_score !== null) ? d.total_score : (matchLocal ? matchLocal.total_score : 0);
-                
-                const rawRisk = d.risk_title || d.risk_level || (matchLocal ? (matchLocal.risk_title || matchLocal.risk_level) : "");
-                let suicideBadge;
-                if (rawRisk) {
-                    suicideBadge = getThaiMentalBadge("SUICIDE", rawRisk);
-                } else if (totScore >= 17) {
-                    suicideBadge = getThaiMentalBadge("SUICIDE", "SEVERE");
-                } else if (totScore >= 9) {
-                    suicideBadge = getThaiMentalBadge("SUICIDE", "MEDIUM");
-                } else if (totScore >= 1) {
-                    suicideBadge = getThaiMentalBadge("SUICIDE", "LOW");
-                } else {
-                    suicideBadge = getThaiMentalBadge("SUICIDE", "NONE");
-                }
-
-                fromCloud.push({
-                    student_id: String(d.student_id),
-                    student_name: st ? (st.fullName || st.name) : (d.student_id || '-'),
-                    grade: st ? st.grade : '-',
-                    room: st ? st.room : '-',
-                    no: st ? st.no : '-',
-                    date: d.eval_date || (d.created_at ? d.created_at.split('T')[0] : ''),
-                    eval_type: "SELF_HARM_8Q",
-                    total_score: totScore,
-                    risk_level: suicideBadge.text,
-                    risk_title: suicideBadge.text,
-                    evaluator_name: d.recorder || '',
-                    created_at: d.created_at || ''
-                });
-            });
-
-            fromCloud.sort((a, b) => new Date(b.created_at || b.date) - new Date(a.created_at || a.date));
-            window.mentalEvalHistoryCache = fromCloud;
-        } catch (err) {
-            console.error("Error loading mental eval records from Supabase:", err);
+            if (typeof showToast === "function") {
+                showToast("โหลดข้อมูลบางส่วนจากฐานข้อมูลไม่สำเร็จ กำลังใช้ข้อมูลสำรองในเครื่องร่วมด้วย", "warning");
+            }
         }
+
+        const fromCloud = [];
+        let localBackups = [];
+        try {
+            localBackups = JSON.parse(localStorage.getItem("sbwk_mental_local_backup") || "[]");
+        } catch (e) {}
+
+        const stressRows = hasStressErr
+            ? localBackups.filter(b => b.eval_type === "STRESS_DEPRESSION")
+            : (stressRes.data || []);
+        const sdqRows = hasSdqErr
+            ? localBackups.filter(b => b.eval_type === "SDQ")
+            : (sdqRes.data || []);
+        const suicideRows = hasSuicideErr
+            ? localBackups.filter(b => b.eval_type === "SELF_HARM_8Q" || b.eval_type === "SUICIDE")
+            : (suicideRes.data || []);
+
+        // 1. stress_eval (หมวด 1)
+        stressRows.forEach(d => {
+            const st = stdList.find(s => String(s.studentId) === String(d.student_id));
+            const matchLocal = localBackups.find(b => b.id === d.id || (b.student_id === d.student_id && b.eval_date === d.eval_date));
+            const depScore = (d.depression_score !== undefined && d.depression_score !== null) ? d.depression_score : (matchLocal ? matchLocal.depression_score : 0);
+            
+            let rawSt = d.stress_level || (matchLocal ? matchLocal.stress_level : '');
+            if (!rawSt) {
+                const sc = d.stress_score || 0;
+                rawSt = sc <= 4 ? "ปกติ" : (sc <= 7 ? "เครียดปานกลาง" : "เครียดสูง");
+            }
+            const stBadge = getThaiMentalBadge("STRESS", rawSt);
+
+            let rawDep = d.depression_level || (matchLocal ? matchLocal.depression_level : '');
+            if (!rawDep) {
+                rawDep = depScore < 7 ? "ปกติ" : (depScore <= 12 ? "ซึมเศร้าปานกลาง" : "ซึมเศร้ารุนแรง");
+            }
+            const depBadge = getThaiMentalBadge("DEPRESSION", rawDep);
+
+            // คำนวณความเสี่ยงที่ต้องเฝ้าระวังความคิดทำร้ายตนเอง:
+            // จะต้องไม่ใช่ผล "ปกติ" และมีคะแนนซึมเศร้า >= 7 หรือมีระดับซึมเศร้าปานกลาง/รุนแรง
+            const isNormalDep = (depBadge.text === "ปกติ");
+            let isQ14 = false;
+            if (!isNormalDep) {
+                if (d.q14_risk === true || d.q14_risk === "true" || d.q14_risk === 1) {
+                    isQ14 = true;
+                } else if (matchLocal && (matchLocal.q14_risk === true || matchLocal.q14_risk === "true")) {
+                    isQ14 = true;
+                } else if (Number(depScore) >= 7 || depBadge.text.includes("รุนแรง") || depBadge.text.includes("ปานกลาง")) {
+                    isQ14 = true;
+                }
+            }
+
+            fromCloud.push({
+                student_id: String(d.student_id),
+                student_name: st ? (st.fullName || st.name) : (d.student_name || matchLocal?.student_name || d.student_id || '-'),
+                grade: st ? st.grade : (d.grade || matchLocal?.grade || '-'),
+                room: st ? st.room : (d.room || matchLocal?.room || '-'),
+                no: st ? st.no : (d.no || matchLocal?.no || '-'),
+                date: d.eval_date || (d.created_at ? String(d.created_at).split('T')[0] : ''),
+                eval_type: "STRESS_DEPRESSION",
+                st5_score: d.stress_score || 0,
+                st5_result: stBadge.text,
+                depression_score: depScore,
+                depression_result: depBadge.text,
+                q14_risk: isQ14,
+                total_score: (d.stress_score || 0) + (depScore || 0),
+                risk_level: `${stBadge.text} / ${depBadge.text}`,
+                evaluator_name: d.recorder || '',
+                created_at: d.created_at || d.saved_at || ''
+            });
+        });
+
+        // 2. sdq_eval (หมวด 2)
+        sdqRows.forEach(d => {
+            const st = stdList.find(s => String(s.studentId) === String(d.student_id));
+            const matchLocal = localBackups.find(b => b.id === d.id || (b.student_id === d.student_id && b.eval_date === d.eval_date));
+
+            const emScore = d.emotional_score !== undefined ? d.emotional_score : (matchLocal ? matchLocal.emotional_score : undefined);
+            const cdScore = d.conduct_score !== undefined ? d.conduct_score : (matchLocal ? matchLocal.conduct_score : undefined);
+            const hyScore = d.hyperactivity_score !== undefined ? d.hyperactivity_score : (matchLocal ? matchLocal.hyperactivity_score : undefined);
+            const peScore = d.peer_score !== undefined ? d.peer_score : (matchLocal ? matchLocal.peer_score : undefined);
+            const proScore = d.prosocial_score !== undefined ? d.prosocial_score : (matchLocal ? matchLocal.prosocial_score : undefined);
+            const subs = d.subscales || (matchLocal ? matchLocal.subscales : null);
+            const answersObj = d.answers || (matchLocal ? matchLocal.answers : null);
+
+            let rawOverall = d.overall_title || d.overall_status || (matchLocal ? (matchLocal.overall_title || matchLocal.overall_status) : '');
+            if (!rawOverall) {
+                const tot = d.total_score || 0;
+                rawOverall = tot >= 20 ? "มีปัญหา" : (tot >= 16 ? "กลุ่มเสี่ยง" : "ปกติ");
+            }
+            const sdqBadge = getThaiMentalBadge("SDQ", rawOverall);
+
+            let rawPro = "ปกติ";
+            if (proScore !== undefined && proScore !== null) {
+                rawPro = proScore <= 4 ? "มีปัญหา" : (proScore <= 5 ? "กลุ่มเสี่ยง" : "ปกติ");
+            } else if (subs && subs.prosocial) {
+                rawPro = subs.prosocial.status;
+            }
+            const proBadge = getThaiMentalBadge("PROSOCIAL", rawPro);
+
+            fromCloud.push({
+                student_id: String(d.student_id),
+                student_name: st ? (st.fullName || st.name) : (d.student_name || matchLocal?.student_name || d.student_id || '-'),
+                grade: st ? st.grade : (d.grade || matchLocal?.grade || '-'),
+                room: st ? st.room : (d.room || matchLocal?.room || '-'),
+                no: st ? st.no : (d.no || matchLocal?.no || '-'),
+                date: d.eval_date || (d.created_at ? String(d.created_at).split('T')[0] : ''),
+                eval_type: "SDQ",
+                total_score: d.total_score || 0,
+                sdq_result: sdqBadge.text,
+                prosocial_score: proScore,
+                emotional_score: emScore,
+                conduct_score: cdScore,
+                hyperactivity_score: hyScore,
+                peer_score: peScore,
+                subscales: subs,
+                answers: answersObj,
+                prosocial_result: proBadge.text,
+                risk_level: sdqBadge.text,
+                evaluator_name: d.recorder || '',
+                created_at: d.created_at || d.saved_at || ''
+            });
+        });
+
+        // 3. suicide_eval (หมวด 3)
+        suicideRows.forEach(d => {
+            const st = stdList.find(s => String(s.studentId) === String(d.student_id));
+            const matchLocal = localBackups.find(b => b.id === d.id || (b.student_id === d.student_id && b.eval_date === d.eval_date));
+            const totScore = (d.total_score !== undefined && d.total_score !== null) ? d.total_score : (matchLocal ? matchLocal.total_score : 0);
+            
+            const rawRisk = d.risk_title || d.risk_level || (matchLocal ? (matchLocal.risk_title || matchLocal.risk_level) : "");
+            let suicideBadge;
+            if (rawRisk) {
+                suicideBadge = getThaiMentalBadge("SUICIDE", rawRisk);
+            } else if (totScore >= 17) {
+                suicideBadge = getThaiMentalBadge("SUICIDE", "SEVERE");
+            } else if (totScore >= 9) {
+                suicideBadge = getThaiMentalBadge("SUICIDE", "MEDIUM");
+            } else if (totScore >= 1) {
+                suicideBadge = getThaiMentalBadge("SUICIDE", "LOW");
+            } else {
+                suicideBadge = getThaiMentalBadge("SUICIDE", "NONE");
+            }
+
+            fromCloud.push({
+                student_id: String(d.student_id),
+                student_name: st ? (st.fullName || st.name) : (d.student_name || matchLocal?.student_name || d.student_id || '-'),
+                grade: st ? st.grade : (d.grade || matchLocal?.grade || '-'),
+                room: st ? st.room : (d.room || matchLocal?.room || '-'),
+                no: st ? st.no : (d.no || matchLocal?.no || '-'),
+                date: d.eval_date || (d.created_at ? String(d.created_at).split('T')[0] : ''),
+                eval_type: "SELF_HARM_8Q",
+                total_score: totScore,
+                risk_level: suicideBadge.text,
+                risk_title: suicideBadge.text,
+                evaluator_name: d.recorder || '',
+                created_at: d.created_at || d.saved_at || ''
+            });
+        });
+
+        fromCloud.sort((a, b) => {
+            const ta = new Date(a.created_at || a.date).getTime() || 0;
+            const tb = new Date(b.created_at || b.date).getTime() || 0;
+            return tb - ta;
+        });
+        window.mentalEvalHistoryCache = fromCloud;
+        populateReportRoomFilter();
+    } catch (err) {
+        console.error("Error loading mental eval records from Supabase:", err);
+        if (typeof showToast === "function") showToast("เกิดข้อผิดพลาดในการโหลดข้อมูลรายงาน", "error");
     }
 }
 
@@ -1512,6 +1684,37 @@ window.setReportCategoryFilter = function(cat, btnEl) {
     renderReportDashboard();
 };
 
+window.setReportRiskFilterFromCard = function(riskVal) {
+    const sel = document.getElementById("report-risk-select");
+    if (sel) {
+        sel.value = riskVal || "ALL";
+        renderReportDashboard();
+    }
+};
+
+function classifyMentalRecordRisk(activeCat, r) {
+    if (activeCat === "SDQ") {
+        const b = getThaiMentalBadge("SDQ", r.sdq_result || r.risk_level);
+        if (b.text === "มีปัญหา") return "PROBLEM";
+        if (b.text === "กลุ่มเสี่ยง") return "RISK";
+        return "NORMAL";
+    }
+    if (activeCat === "STRESS") {
+        const bSt = getThaiMentalBadge("STRESS", r.st5_result);
+        const bDep = getThaiMentalBadge("DEPRESSION", r.depression_result);
+        if (bSt.text === "เครียดสูง" || bDep.text === "ซึมเศร้ารุนแรง") return "PROBLEM";
+        if (bSt.text === "เครียดปานกลาง" || bDep.text === "ซึมเศร้าปานกลาง") return "RISK";
+        return "NORMAL";
+    }
+    if (activeCat === "SUICIDE") {
+        const b = getThaiMentalBadge("SUICIDE", r.risk_level || r.risk_title);
+        if (b.text === "เสี่ยงระดับรุนแรง") return "PROBLEM";
+        if (b.text === "เสี่ยงระดับปานกลาง" || b.text === "เสี่ยงระดับน้อย") return "RISK";
+        return "NORMAL";
+    }
+    return "NORMAL";
+}
+
 window.renderReportDashboard = function() {
     const activeCat = window.reportActiveCategory || "SDQ";
     const gradeVal = document.getElementById("report-grade-select")?.value || "ALL";
@@ -1519,35 +1722,13 @@ window.renderReportDashboard = function() {
     const riskVal = document.getElementById("report-risk-select")?.value || "ALL";
     const searchVal = (document.getElementById("report-search-input")?.value || "").trim().toLowerCase();
 
-    const filtered = (window.mentalEvalHistoryCache || []).filter(r => {
-        // กรองตามหมวดที่เลือก (SDQ, STRESS, SUICIDE)
+    const baseFiltered = (window.mentalEvalHistoryCache || []).filter(r => {
         if (activeCat === "SDQ" && r.eval_type !== "SDQ") return false;
         if (activeCat === "STRESS" && r.eval_type !== "STRESS_DEPRESSION" && r.eval_type !== "STRESS") return false;
         if (activeCat === "SUICIDE" && r.eval_type !== "SELF_HARM_8Q" && r.eval_type !== "SUICIDE") return false;
 
         if (gradeVal !== "ALL" && !isGradeMatch(r.grade, gradeVal)) return false;
         if (roomVal !== "ALL" && !isRoomMatch(r.room, roomVal)) return false;
-        if (riskVal !== "ALL") {
-            if (activeCat === "SDQ") {
-                const b = getThaiMentalBadge("SDQ", r.sdq_result || r.risk_level);
-                if (riskVal === "NORMAL" && b.text !== "ปกติ") return false;
-                if (riskVal === "RISK" && b.text !== "กลุ่มเสี่ยง") return false;
-                if (riskVal === "PROBLEM" && b.text !== "มีปัญหา") return false;
-            } else if (activeCat === "STRESS") {
-                const bSt = getThaiMentalBadge("STRESS", r.st5_result);
-                const bDep = getThaiMentalBadge("DEPRESSION", r.depression_result);
-                const isProb = (bSt.text === "เครียดสูง" || bDep.text === "ซึมเศร้ารุนแรง");
-                const isRk = (bSt.text === "เครียดปานกลาง" || bDep.text === "ซึมเศร้าปานกลาง");
-                if (riskVal === "NORMAL" && (isProb || isRk)) return false;
-                if (riskVal === "RISK" && !isRk) return false;
-                if (riskVal === "PROBLEM" && !isProb) return false;
-            } else if (activeCat === "SUICIDE") {
-                const b = getThaiMentalBadge("SUICIDE", r.risk_level || r.risk_title);
-                if (riskVal === "NORMAL" && b.text !== "ไม่มีความเสี่ยง") return false;
-                if (riskVal === "RISK" && (b.text !== "เสี่ยงระดับน้อย" && b.text !== "เสี่ยงระดับปานกลาง")) return false;
-                if (riskVal === "PROBLEM" && b.text !== "เสี่ยงระดับรุนแรง") return false;
-            }
-        }
         if (searchVal) {
             const matchName = (r.student_name || "").toLowerCase().includes(searchVal);
             const matchId = String(r.student_id || "").includes(searchVal);
@@ -1556,34 +1737,21 @@ window.renderReportDashboard = function() {
         return true;
     });
 
-    let totalCount = filtered.length;
+    let totalCount = baseFiltered.length;
     let normalCount = 0;
     let riskCount = 0;
     let problemCount = 0;
 
-    filtered.forEach(r => {
-        let isProblem = false;
-        let isRisk = false;
-
-        if (activeCat === "SDQ") {
-            const b = getThaiMentalBadge("SDQ", r.sdq_result || r.risk_level);
-            if (b.text === "มีปัญหา") isProblem = true;
-            else if (b.text === "กลุ่มเสี่ยง") isRisk = true;
-        } else if (activeCat === "STRESS") {
-            const bSt = getThaiMentalBadge("STRESS", r.st5_result);
-            const bDep = getThaiMentalBadge("DEPRESSION", r.depression_result);
-            if (bSt.text === "เครียดสูง" || bDep.text === "ซึมเศร้ารุนแรง") isProblem = true;
-            else if (bSt.text === "เครียดปานกลาง" || bDep.text === "ซึมเศร้าปานกลาง") isRisk = true;
-        } else if (activeCat === "SUICIDE") {
-            const b = getThaiMentalBadge("SUICIDE", r.risk_level || r.risk_title);
-            if (b.text === "เสี่ยงระดับรุนแรง") isProblem = true;
-            else if (b.text === "เสี่ยงระดับปานกลาง" || b.text === "เสี่ยงระดับน้อย") isRisk = true;
-        }
-
-        if (isProblem) problemCount++;
-        else if (isRisk) riskCount++;
+    baseFiltered.forEach(r => {
+        const lvl = classifyMentalRecordRisk(activeCat, r);
+        if (lvl === "PROBLEM") problemCount++;
+        else if (lvl === "RISK") riskCount++;
         else normalCount++;
     });
+
+    const filtered = (riskVal === "ALL")
+        ? baseFiltered
+        : baseFiltered.filter(r => classifyMentalRecordRisk(activeCat, r) === riskVal);
 
     if (document.getElementById("report-card-total-val")) document.getElementById("report-card-total-val").innerText = totalCount;
     if (document.getElementById("report-card-normal-val")) document.getElementById("report-card-normal-val").innerText = normalCount;
@@ -1892,41 +2060,98 @@ window.renderReportDashboard = function() {
 };
 
 window.viewSingleReportDetail = async function(studentId) {
-    await selectMentalStudent(studentId);
-    await openStudentHistoryModal();
+    const sidStr = String(studentId || "").trim();
+    const stdAll = await getStudentsSafe(true);
+    let targetStudent = stdAll.find(s => String(s.studentId) === sidStr);
+
+    if (!targetStudent) {
+        const rec = (window.mentalEvalHistoryCache || []).find(r => String(r.student_id) === sidStr);
+        targetStudent = {
+            studentId: sidStr,
+            fullName: rec ? rec.student_name : sidStr,
+            grade: rec ? rec.grade : '-',
+            room: rec ? rec.room : '-',
+            no: rec ? rec.no : '-'
+        };
+    }
+
+    await openStudentHistoryModal(targetStudent);
 };
 
 // =========================================================================
-// Quick Search & Certificate
+// Quick Search Modal & Certificate
 // =========================================================================
 window.openQuickStudentSearch = function() {
-    const query = prompt("🔍 ค้นหาข้อมูลนักเรียน (พิมพ์ชื่อ, นามสกุล หรือ รหัสนักเรียน):");
-    if (query && query.trim()) {
-        getStudentsSafe().then(stdList => {
-            const cleanQ = query.trim().toLowerCase();
-            const found = stdList.filter(s => 
-                (s.fullName && s.fullName.toLowerCase().includes(cleanQ)) ||
-                (s.studentId && String(s.studentId).includes(cleanQ))
-            );
-            if (found.length === 0) {
-                alert(`ไม่พบข้อมูลนักเรียนที่ตรงกับ "${query}"`);
-            } else if (found.length === 1) {
-                const s = found[0];
-                selectMentalStudent(s.studentId);
-                if (typeof switchMainTab === 'function') {
-                    switchMainTab('eval');
-                }
-                if (typeof showToast === 'function') showToast(`เปิดข้อมูลของ ${s.fullName}`);
-            } else {
-                let msg = `พบข้อมูลนักเรียน ${found.length} คน:\n\n`;
-                found.slice(0, 10).forEach((s, i) => {
-                    const gDisp = String(s.grade || '').trim().startsWith('ม.') ? String(s.grade).trim() : `ม.${s.grade}`;
-                    msg += `${i+1}. ${s.fullName} (${gDisp}/${s.room} รหัส ${s.studentId})\n`;
-                });
-                msg += `\nกรุณาพิมพ์รหัสนักเรียนที่ต้องการค้นหาอีกครั้ง`;
-                alert(msg);
-            }
-        });
+    const modal = document.getElementById("modal-quick-student-search");
+    const input = document.getElementById("quick-search-modal-input");
+    const results = document.getElementById("quick-search-modal-results");
+    if (!modal) return;
+
+    modal.style.display = "flex";
+    modal.classList.add("active");
+    if (input) {
+        input.value = "";
+        setTimeout(() => input.focus(), 80);
+    }
+    if (results) {
+        results.innerHTML = `<div style="text-align: center; padding: 24px 12px; color: #94a3b8; font-size: 13px;">พิมพ์ชื่อ นามสกุล หรือรหัสประจำตัวนักเรียนเพื่อค้นหา</div>`;
+    }
+    getStudentsSafe();
+};
+
+window.closeQuickStudentSearchModal = function() {
+    const modal = document.getElementById("modal-quick-student-search");
+    if (modal) {
+        modal.style.display = "none";
+        modal.classList.remove("active");
+    }
+};
+
+window.handleQuickSearchModalInput = async function(query) {
+    const results = document.getElementById("quick-search-modal-results");
+    if (!results) return;
+
+    const cleanQ = (query || "").trim().toLowerCase();
+    if (!cleanQ) {
+        results.innerHTML = `<div style="text-align: center; padding: 24px 12px; color: #94a3b8; font-size: 13px;">พิมพ์ชื่อ นามสกุล หรือรหัสประจำตัวนักเรียนเพื่อค้นหา</div>`;
+        return;
+    }
+
+    const stdList = await getStudentsSafe();
+    const found = stdList.filter(s =>
+        (s.fullName && s.fullName.toLowerCase().includes(cleanQ)) ||
+        (s.studentId && String(s.studentId).includes(cleanQ))
+    ).slice(0, 15);
+
+    if (found.length === 0) {
+        results.innerHTML = `<div style="text-align: center; padding: 24px 12px; color: #94a3b8; font-size: 13px;">ไม่พบข้อมูลนักเรียนที่ตรงกับ "${query.trim()}"</div>`;
+        return;
+    }
+
+    results.innerHTML = found.map(s => {
+        const rawG = String(s.grade || '').trim();
+        const dispG = rawG.startsWith('ม.') ? rawG : `ม.${rawG}`;
+        return `
+            <div onclick="selectQuickSearchStudent('${s.studentId}')" class="mental-dropdown-item" style="padding: 10px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9; display: flex; justify-content: space-between; align-items: center; border-radius: 10px;">
+                <div>
+                    <div style="font-weight: 700; color: #1e293b; font-size: 14px;">${s.fullName}</div>
+                    <div style="font-size: 12px; color: #64748b;">${dispG}/${s.room} เลขที่ ${s.no || '-'} | รหัส ${s.studentId}</div>
+                </div>
+                <span style="background: #eef2ff; color: #4f46e5; padding: 4px 10px; border-radius: 8px; font-size: 11px; font-weight: 700;">เลือก</span>
+            </div>
+        `;
+    }).join('');
+};
+
+window.selectQuickSearchStudent = async function(studentId) {
+    closeQuickStudentSearchModal();
+    await selectMentalStudent(studentId);
+    if (typeof switchMainTab === 'function') {
+        switchMainTab('eval');
+    }
+    const st = window.selectedMentalStudent;
+    if (st && typeof showToast === 'function') {
+        showToast(`เปิดข้อมูลของ ${st.fullName || st.studentId}`, "success");
     }
 };
 
@@ -2275,6 +2500,62 @@ window.lockMentalReport = function() {
         showToast("ออกจากระบบรายงานเรียบร้อยแล้ว", "info");
     }
 };
+
+// สลับแท็บใหญ่ระหว่าง "ทำแบบประเมิน" กับ "ดูรายงาน" (มีระบบป้องกันด้วยรหัส PIN - จำการล็อกอิน)
+window.switchMainTab = function(mode, bypassAuth = false) {
+    const btnEval = document.getElementById('tab-btn-eval');
+    const btnReport = document.getElementById('tab-btn-report');
+    const secEval = document.getElementById('section-eval-wrapper');
+    const secReport = document.getElementById('section-report-wrapper');
+    const headerTitle = document.getElementById('header-page-title');
+
+    if (mode === 'eval') {
+        if (btnEval) btnEval.classList.add('active');
+        if (btnReport) btnReport.classList.remove('active');
+        if (secEval) secEval.style.display = 'block';
+        if (secReport) secReport.style.display = 'none';
+        if (headerTitle) headerTitle.innerText = "🧠 แบบประเมินสุขภาพจิต";
+        if (typeof switchMentalCategory === 'function') {
+            switchMentalCategory(window.currentMentalCategory || 1);
+        }
+    } else {
+        // การเข้าดูรายงานผลและสถิติ: ถ้าเคยล็อกอินมาจากหน้าแรกหรือหน้านี้แล้ว ให้เข้าได้ตลอด ไม่ต้องกดรหัสใหม่
+        const isAuthed = isMentalReportAuthorized();
+
+        if (!bypassAuth && !isAuthed) {
+            if (typeof openMentalPinModal === 'function') {
+                openMentalPinModal();
+            } else {
+                alert("กรุณากรอกรหัส PIN ครูผู้ดูแลเพื่อเข้าดูรายงาน");
+            }
+            return;
+        }
+
+        if (btnReport) btnReport.classList.add('active');
+        if (btnEval) btnEval.classList.remove('active');
+        if (secEval) secEval.style.display = 'none';
+        if (secReport) secReport.style.display = 'block';
+        if (headerTitle) headerTitle.innerText = "📊 รายงานผลการประเมิน";
+        if (typeof updateTeacherBadgeUI === 'function') {
+            updateTeacherBadgeUI();
+        }
+        if (typeof initReportView === 'function') {
+            initReportView();
+        }
+    }
+};
+
+// ปิด Modals ต่างๆ ด้วยปุ่ม Escape (ไม่รวม PIN modal ที่มี handler ของตัวเองอยู่แล้ว)
+if (!window._sbwkMentalModalEscBound) {
+    window._sbwkMentalModalEscBound = true;
+    window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+            if (typeof closeCriteriaModal === "function") closeCriteriaModal();
+            if (typeof closeStudentHistoryModal === "function") closeStudentHistoryModal();
+            if (typeof closeQuickStudentSearchModal === "function") closeQuickStudentSearchModal();
+        }
+    });
+}
 
 // ตรวจสอบและดึงสถานะเข้าสู่ระบบเดิมขึ้นมาทันทีเมื่อโหลดหน้า (ถ้าล็อกอินจริงมาจากหน้าแรก)
 if (window.isMentalReportAuthorized()) {

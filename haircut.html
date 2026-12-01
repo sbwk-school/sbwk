@@ -190,6 +190,78 @@
             border-left-color: #ef4444;
         }
 
+        .toast.warning {
+            border-left-color: #f59e0b;
+        }
+
+        .toast.info {
+            border-left-color: #6366f1;
+        }
+
+        /* Responsive adjustments for mobile screens */
+        .haircut-stats-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .haircut-stat-card {
+            border-radius: 14px;
+            padding: 8px 6px;
+            text-align: center;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.02);
+            min-width: 0;
+        }
+
+        .haircut-stat-val {
+            font-size: 18px;
+            font-weight: 800;
+            line-height: 1.2;
+        }
+
+        .haircut-stat-label {
+            font-size: 11px;
+            font-weight: 600;
+            margin-top: 2px;
+            white-space: nowrap;
+        }
+
+        @media (max-width: 460px) {
+            .haircut-stats-grid {
+                gap: 6px;
+            }
+            .haircut-stat-card {
+                padding: 8px 4px;
+            }
+            .haircut-stat-val {
+                font-size: 15px;
+            }
+            .haircut-stat-label {
+                font-size: 10.5px;
+                white-space: normal;
+                line-height: 1.25;
+            }
+            .haircut-item-card {
+                padding: 10px 12px !important;
+            }
+            .haircut-card-row {
+                gap: 8px !important;
+            }
+            .haircut-card-actions {
+                gap: 6px !important;
+            }
+            .haircut-badge-btn {
+                padding: 5px 9px !important;
+                font-size: 11px !important;
+            }
+            .toast-container {
+                left: 12px;
+                right: 12px;
+                bottom: 16px;
+            }
+        }
+
         @keyframes toastIn {
             from { transform: translateY(20px); opacity: 0; }
             to { transform: translateY(0); opacity: 1; }
@@ -253,8 +325,13 @@
                 <i class="fa-solid fa-calendar-days"></i>
             </div>
 
-            <div style="font-weight: 800; font-size: 16px; color: #1e293b; text-align: center; flex: 1; padding: 0 10px;" id="haircut-date-text">
-                กำลังโหลดวันที่...
+            <div style="text-align: center; flex: 1; padding: 0 10px; min-width: 0;">
+                <div style="font-weight: 800; font-size: 16px; color: #1e293b;" id="haircut-date-text">
+                    กำลังโหลดวันที่...
+                </div>
+                <div style="font-size: 11px; color: #64748b; margin-top: 2px;">
+                    วันที่สำหรับบันทึกใหม่ (รายชื่อค้างตัดผมแสดงต่อเนื่องทุกวันจนกว่าจะตัด)
+                </div>
             </div>
 
             <div style="width: 36px; height: 36px; border-radius: 50%; background: #f5f3ff; color: #6366f1; display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0;">
@@ -264,24 +341,24 @@
         </div>
 
         <!-- 2. 3 Stat Cards Row (Compact) -->
-        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px;">
-            <div style="background: #fdfdfd; border: 1px solid #e9d5ff; border-radius: 14px; padding: 8px 6px; text-align: center; box-shadow: 0 2px 6px rgba(0,0,0,0.02);">
-                <div style="font-size: 18px; font-weight: 800; color: #6b21a8; line-height: 1.2;" id="haircut-stat-total-val">0</div>
-                <div style="font-size: 11px; color: #6b21a8; font-weight: 600; margin-top: 2px; white-space: nowrap;">
+        <div class="haircut-stats-grid">
+            <div class="haircut-stat-card" style="background: #fdfdfd; border: 1px solid #e9d5ff;">
+                <div class="haircut-stat-val" style="color: #6b21a8;" id="haircut-stat-total-val">0</div>
+                <div class="haircut-stat-label" style="color: #6b21a8;">
                     <i class="fa-solid fa-user-group"></i> นร. ทั้งหมด
                 </div>
             </div>
 
-            <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 14px; padding: 8px 6px; text-align: center; box-shadow: 0 2px 6px rgba(0,0,0,0.02);">
-                <div style="font-size: 18px; font-weight: 800; color: #15803d; line-height: 1.2;" id="haircut-stat-pass-val">0 (100%)</div>
-                <div style="font-size: 11px; color: #166534; font-weight: 600; margin-top: 2px; white-space: nowrap;">
+            <div class="haircut-stat-card" style="background: #f0fdf4; border: 1px solid #bbf7d0;">
+                <div class="haircut-stat-val" style="color: #15803d;" id="haircut-stat-pass-val">0 (100%)</div>
+                <div class="haircut-stat-label" style="color: #166534;">
                     <i class="fa-solid fa-circle-check"></i> ตัดผมแล้ว / ผ่าน
                 </div>
             </div>
 
-            <div style="background: #fff7ed; border: 1px solid #fed7aa; border-radius: 14px; padding: 8px 6px; text-align: center; box-shadow: 0 2px 6px rgba(0,0,0,0.02);">
-                <div style="font-size: 18px; font-weight: 800; color: #c2410c; line-height: 1.2;" id="haircut-stat-fail-val">0</div>
-                <div style="font-size: 11px; color: #9a3412; font-weight: 600; margin-top: 2px; white-space: nowrap;">
+            <div class="haircut-stat-card" style="background: #fff7ed; border: 1px solid #fed7aa;">
+                <div class="haircut-stat-val" style="color: #c2410c;" id="haircut-stat-fail-val">0</div>
+                <div class="haircut-stat-label" style="color: #9a3412;">
                     <i class="fa-solid fa-triangle-exclamation"></i> ยังไม่ตัดผม ⚠️
                 </div>
             </div>
@@ -362,19 +439,29 @@
     
     <script>
         // Standalone Core Helpers for haircut.html
-        window.getSupabase = function() {
-            if (!window._supabaseInstance && typeof window.supabase !== "undefined" && typeof GLOBAL_CONFIG !== "undefined") {
-                window._supabaseInstance = window.supabase.createClient(GLOBAL_CONFIG.supabaseUrl, GLOBAL_CONFIG.supabaseKey);
-            }
-            return window._supabaseInstance;
-        };
+        if (typeof window.getSupabase !== "function") {
+            window.getSupabase = function() {
+                if (!window._supabaseInstance && typeof window.supabase !== "undefined" && typeof GLOBAL_CONFIG !== "undefined") {
+                    window._supabaseInstance = window.supabase.createClient(GLOBAL_CONFIG.supabaseUrl, GLOBAL_CONFIG.supabaseKey);
+                }
+                return window._supabaseInstance;
+            };
+        }
 
         window.showToast = function(message, type = "success") {
             const container = document.getElementById("toast-container");
             if (!container) return;
             const toast = document.createElement("div");
             toast.className = `toast ${type}`;
-            toast.innerHTML = `<i class="fa-solid ${type === 'success' ? 'fa-circle-check' : 'fa-circle-exclamation'}"></i> <span>${message}</span>`;
+            const icon = document.createElement("i");
+            const iconClass = type === "success"
+                ? "fa-circle-check"
+                : (type === "warning" ? "fa-triangle-exclamation" : (type === "info" ? "fa-circle-info" : "fa-circle-exclamation"));
+            icon.className = `fa-solid ${iconClass}`;
+            const span = document.createElement("span");
+            span.textContent = String(message || "");
+            toast.appendChild(icon);
+            toast.appendChild(span);
             container.appendChild(toast);
             setTimeout(() => toast.remove(), 4000);
         };
@@ -386,6 +473,6 @@
     </script>
 
     <!-- Load standalone logic for haircut -->
-    <script src="haircut.js?v=20261027_2340_clean" charset="utf-8"></script>
+    <script src="haircut.js?v=20261130_v1" charset="utf-8"></script>
 </body>
 </html>

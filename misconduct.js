@@ -42,18 +42,23 @@ function showToast(message, type = "info") {
     if (!container) {
         container = document.createElement("div");
         container.id = "toast-container";
-        container.style.cssText = "position: fixed; top: 20px; right: 20px; z-index: 100000; display: flex; flex-direction: column; gap: 10px; pointer-events: none;";
+        container.style.cssText = "position: fixed; bottom: 24px; right: 20px; max-width: calc(100vw - 32px); z-index: 100000; display: flex; flex-direction: column; gap: 10px; pointer-events: none;";
         document.body.appendChild(container);
     }
     const toast = document.createElement("div");
     let bg = "#1e293b";
-    let icon = "fa-info-circle";
-    if (type === "success") { bg = "#10b981"; icon = "fa-circle-check"; }
-    else if (type === "error") { bg = "#ef4444"; icon = "fa-circle-exclamation"; }
-    else if (type === "warning") { bg = "#f59e0b"; icon = "fa-triangle-exclamation"; }
+    let iconClass = "fa-info-circle";
+    if (type === "success") { bg = "#10b981"; iconClass = "fa-circle-check"; }
+    else if (type === "error") { bg = "#ef4444"; iconClass = "fa-circle-exclamation"; }
+    else if (type === "warning") { bg = "#f59e0b"; iconClass = "fa-triangle-exclamation"; }
 
-    toast.style.cssText = `background: ${bg}; color: white; padding: 12px 20px; border-radius: 12px; font-size: 14px; font-weight: 600; box-shadow: 0 10px 25px rgba(0,0,0,0.15); display: flex; align-items: center; gap: 10px; pointer-events: auto; animation: slideIn 0.3s ease; font-family: 'Sarabun', sans-serif;`;
-    toast.innerHTML = `<i class="fa-solid ${icon}"></i> <span>${message}</span>`;
+    toast.style.cssText = `background: ${bg}; color: white; padding: 12px 18px; border-radius: 12px; font-size: 14px; font-weight: 600; box-shadow: 0 10px 25px rgba(0,0,0,0.15); display: flex; align-items: center; gap: 10px; pointer-events: auto; animation: slideIn 0.3s ease; font-family: 'Sarabun', sans-serif;`;
+    const iconEl = document.createElement("i");
+    iconEl.className = `fa-solid ${iconClass}`;
+    const spanEl = document.createElement("span");
+    spanEl.textContent = String(message || "");
+    toast.appendChild(iconEl);
+    toast.appendChild(spanEl);
     container.appendChild(toast);
     setTimeout(() => {
         toast.style.opacity = "0";
@@ -77,20 +82,91 @@ function getLocalDateString() {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+// Helper: ดึงข้อมูลทั้งหมดจาก Supabase แบบ Pagination (.range) ป้องกันการตัดที่ 1,000 แถว
+async function fetchAllMisconductRows(db, tableName, selectCols = '*', orderList = []) {
+    if (!db) return { data: [], error: new Error("No database connection") };
+    const pageSize = 1000;
+    let allRows = [];
+    let from = 0;
+    let applyOrder = Array.isArray(orderList) && orderList.length > 0;
+
+    while (true) {
+        let q = db.from(tableName).select(selectCols).range(from, from + pageSize - 1);
+        if (applyOrder) {
+            orderList.forEach(o => {
+                q = q.order(o.col, { ascending: o.ascending !== false });
+            });
+        }
+        let { data, error } = await q;
+
+        if (error && applyOrder) {
+            applyOrder = false;
+            const retryRes = await db.from(tableName).select(selectCols).range(from, from + pageSize - 1);
+            data = retryRes.data;
+            error = retryRes.error;
+        }
+
+        if (error) {
+            return { data: allRows, error };
+        }
+        if (Array.isArray(data) && data.length > 0) {
+            allRows = allRows.concat(data);
+        }
+        if (!data || data.length < pageSize) {
+            break;
+        }
+        from += pageSize;
+    }
+
+    return { data: allRows, error: null };
+}
+
+// Helper: แปลงวันที่เป็น dd/mm/yyyy (พ.ศ.) อย่างปลอดภัย ไม่บวก 543 ซ้ำ
+function formatThaiSlashDate(dateStr) {
+    if (!dateStr) return "-";
+    const cleanStr = String(dateStr).trim().slice(0, 10);
+    const parts = cleanStr.split("-");
+    if (parts.length !== 3) return String(dateStr);
+    const y = parseInt(parts[0], 10);
+    if (isNaN(y)) return String(dateStr);
+    const thaiYear = y > 2400 ? y : y + 543;
+    return `${parts[2]}/${parts[1]}/${thaiYear}`;
+}
+
 // Load Students Safe
 async function getStudentsSafe() {
     if (students && students.length > 0) return students;
     const db = getSupabase();
     if (db) {
         try {
-            const { data } = await db.from('std').select('*').order('grade').order('room').order('no');
+            const { data, error } = await fetchAllMisconductRows(db, 'std', '*', [
+                { col: 'grade', ascending: true },
+                { col: 'room', ascending: true },
+                { col: 'no', ascending: true }
+            ]);
+            if (error) throw error;
             if (data && data.length > 0) {
+                // จัดเรียง ม.1-6, ห้อง 1-n, เลขที่
+                data.sort((a, b) => {
+                    const gA = parseInt(String(a.grade).replace(/\D/g, ''), 10) || 0;
+                    const gB = parseInt(String(b.grade).replace(/\D/g, ''), 10) || 0;
+                    if (gA !== gB) return gA - gB;
+                    const rA = parseInt(String(a.room).replace(/\D/g, ''), 10) || 0;
+                    const rB = parseInt(String(b.room).replace(/\D/g, ''), 10) || 0;
+                    if (rA !== rB) return rA - rB;
+                    const nA = parseInt(a.no, 10) || 0;
+                    const nB = parseInt(b.no, 10) || 0;
+                    return nA - nB;
+                });
+
                 // เก็บข้อมูลนักเรียนทั้งหมดรวม status เพื่อให้ประวัติเก่าแสดงชื่อได้ครบ
                 students = data.map(r => {
                     let g = String(r.grade || '').trim();
                     let cleanGrade = g.startsWith('ม.') ? g : (g.startsWith('ม') ? `ม.${g.substring(1).trim()}` : (g ? `ม.${g}` : ''));
                     let realNo = (r.no !== undefined && r.no !== null && r.no !== '') ? parseInt(r.no, 10) : '';
-                    let fullName = r.full_name || `${r.prefix || ''}${r.name || ''} ${r.surname || ''}`.trim();
+                    let firstName = String(r.first_name || r.name || '').trim();
+                    let lastName = String(r.last_name || r.surname || '').trim();
+                    let fullName = r.full_name || `${r.prefix || ''}${firstName}${lastName ? ' ' + lastName : ''}`.trim();
 
                     return {
                         studentId: String(r.student_id).trim(),
@@ -112,8 +188,8 @@ async function getStudentsSafe() {
 }
 
 // Load Users Safe
-async function getUsersSafe() {
-    if (users && users.length > 0) return users;
+async function getUsersSafe(forceRefresh = false) {
+    if (!forceRefresh && users && users.length > 0) return users;
     const db = getSupabase();
     if (db) {
         try {
@@ -123,13 +199,19 @@ async function getUsersSafe() {
                 data = fallback.data;
             }
             if (data && data.length > 0) {
-                users = data.map((u, idx) => ({
-                    code: u.code || ('T' + String(idx + 1).padStart(3, '0')),
-                    name: u.name,
-                    role: u.role || 'TEACHER',
-                    pin: u.pin,
-                    hasPin: !!u.pin
-                }));
+                users = data.map((u, idx) => {
+                    const dbCode = String(u.code || '').trim();
+                    const pinStr = String(u.pin || '').trim();
+                    return {
+                        id: u.id || null,
+                        dbCode: dbCode,
+                        code: dbCode || ('T' + String(idx + 1).padStart(3, '0')),
+                        name: u.name,
+                        role: u.role || 'TEACHER',
+                        pin: pinStr,
+                        hasPin: !!pinStr
+                    };
+                });
                 return users;
             }
         } catch (e) {
@@ -152,7 +234,10 @@ async function fetchMisconductDataOnce() {
     }
     try {
         await Promise.all([getStudentsSafe(), getUsersSafe()]);
-        const { data, error } = await db.from('mis').select('*').order('date', { ascending: false }).order('id', { ascending: false });
+        const { data, error } = await fetchAllMisconductRows(db, 'mis', '*', [
+            { col: 'date', ascending: false },
+            { col: 'id', ascending: false }
+        ]);
         if (error) throw error;
         misconductLogs = (data || []).map(r => {
             const rSid = String(r.student_id || '').trim();
@@ -195,11 +280,29 @@ function renderMisconductTable() {
     tbody.innerHTML = "";
     
     const filterVal = document.getElementById("misconduct-filter-select") ? document.getElementById("misconduct-filter-select").value : "ALL";
+    const searchQ = (document.getElementById("misconduct-table-search")?.value || "").trim().toLowerCase();
+
     let displayLogs = misconductLogs;
     if (filterVal === "RESOLVED") {
-        displayLogs = misconductLogs.filter(log => log.resolved);
+        displayLogs = displayLogs.filter(log => log.resolved);
     } else if (filterVal === "UNRESOLVED") {
-        displayLogs = misconductLogs.filter(log => !log.resolved);
+        displayLogs = displayLogs.filter(log => !log.resolved);
+    }
+
+    if (searchQ) {
+        displayLogs = displayLogs.filter(log => {
+            const recTeacher = users.find(u => u.code === log.recorder || u.name === log.recorder);
+            const recName = recTeacher ? recTeacher.name : (log.recorder || "");
+            const classLabel = `${log.grade}/${log.room}`;
+            return (
+                String(log.name || "").toLowerCase().includes(searchQ) ||
+                String(log.studentId || "").toLowerCase().includes(searchQ) ||
+                classLabel.toLowerCase().includes(searchQ) ||
+                String(log.description || "").toLowerCase().includes(searchQ) ||
+                String(recName || "").toLowerCase().includes(searchQ) ||
+                String(log.resolution || "").toLowerCase().includes(searchQ)
+            );
+        });
     }
     
     if (displayLogs.length === 0) {
@@ -210,15 +313,15 @@ function renderMisconductTable() {
     displayLogs.forEach((item, index) => {
         const tr = document.createElement("tr");
         
-        const dateParts = (item.date || '').split("-");
-        const formattedDate = dateParts.length === 3 ? `${dateParts[2]}/${dateParts[1]}/${parseInt(dateParts[0]) + 543}` : item.date;
+        const formattedDate = formatThaiSlashDate(item.date);
         
         const recorderTeacher = users.find(u => u.code === item.recorder || u.name === item.recorder);
         const displayRecorderName = recorderTeacher ? recorderTeacher.name : (item.recorder || 'ครูผู้สอน');
         
+        const classDisplay = (item.grade !== '-' || item.room !== '-') ? `${item.grade}/${item.room}` : '-';
+        const safeId = escapeHtml(item.id);
         const safeName = escapeHtml(item.name);
-        const safeGrade = escapeHtml(item.grade);
-        const safeRoom = escapeHtml(item.room);
+        const safeClass = escapeHtml(classDisplay);
         const safeDate = escapeHtml(formattedDate);
         const safeDesc = escapeHtml(item.description);
         const safeRecorder = escapeHtml(displayRecorderName);
@@ -226,20 +329,20 @@ function renderMisconductTable() {
         
         tr.innerHTML = `
             <td class="txt-center">
-                <button type="button" class="btn-toggle-resolve" data-id="${item.id}" style="background: none; border: none; cursor: pointer; color: ${item.resolved ? 'var(--color-success, #10b981)' : '#cbd5e1'}; font-size: 24px; padding: 0; display: flex; align-items: center; justify-content: center; margin: 0 auto; transition: 0.2s;" title="${item.resolved ? 'แก้ไขแล้ว (คลิกเพื่อแก้ไข/ยกเลิก)' : 'ยังไม่แก้ไข (คลิกเพื่อบันทึกการแก้ไข)'}">
+                <button type="button" class="btn-toggle-resolve" data-id="${safeId}" style="background: none; border: none; cursor: pointer; color: ${item.resolved ? 'var(--color-success, #10b981)' : '#cbd5e1'}; font-size: 24px; padding: 0; display: flex; align-items: center; justify-content: center; margin: 0 auto; transition: 0.2s;" title="${item.resolved ? 'แก้ไขแล้ว (คลิกเพื่อแก้ไข/ยกเลิก)' : 'ยังไม่แก้ไข (คลิกเพื่อบันทึกการแก้ไข)'}">
                     <i class="fa-${item.resolved ? 'solid fa-square-check' : 'regular fa-square'}" style="pointer-events: none;"></i>
                 </button>
             </td>
             <td class="txt-center row-clickable">${index + 1}</td>
             <td class="row-clickable" style="white-space: nowrap;"><strong>${safeName}</strong></td>
-            <td class="row-clickable">${safeGrade}/${safeRoom}</td>
+            <td class="row-clickable">${safeClass}</td>
             <td class="row-clickable">${safeDate}</td>
             <td class="row-clickable" style="max-width: 140px;"><div style="font-size: 13px; color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeDesc}">${safeDesc}</div></td>
             <td class="row-clickable" style="max-width: 120px;"><div style="font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeRecorder}">${safeRecorder}</div></td>
             <td class="row-clickable" style="max-width: 140px;"><div style="font-size: 13px; color: ${item.resolution ? '#166534' : 'var(--text-muted)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${safeResolution}">${safeResolution}</div></td>
             <td class="txt-center">
-                <button class="delete-btn" onclick="deleteMisconduct('${item.id}')" title="ลบรายการ" style="color: #ef4444; background: none; border: none; cursor: pointer; padding: 4px 8px; font-size: 14px;">
-                    <i class="fa-solid fa-trash-can"></i>
+                <button type="button" class="delete-btn" data-id="${safeId}" title="ลบรายการ" style="color: #ef4444; background: none; border: none; cursor: pointer; padding: 4px 8px; font-size: 14px;">
+                    <i class="fa-solid fa-trash-can" style="pointer-events: none;"></i>
                 </button>
             </td>
         `;
@@ -248,7 +351,7 @@ function renderMisconductTable() {
         tr.querySelectorAll('.row-clickable').forEach(td => {
             td.style.cursor = "pointer";
             td.onclick = () => {
-                document.getElementById("detail-misconduct-student").innerText = `${item.name} (${item.grade}/${item.room})`;
+                document.getElementById("detail-misconduct-student").innerText = classDisplay !== '-' ? `${item.name} (${classDisplay})` : item.name;
                 document.getElementById("detail-misconduct-date").innerText = formattedDate;
                 document.getElementById("detail-misconduct-desc").innerText = item.description;
                 document.getElementById("detail-misconduct-reporter").innerText = displayRecorderName;
@@ -264,6 +367,15 @@ function renderMisconductTable() {
                 document.getElementById("modal-misconduct-details").classList.add("active");
             };
         });
+
+        const btnDelete = tr.querySelector(".delete-btn");
+        if (btnDelete) {
+            btnDelete.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                deleteMisconduct(item.id);
+            };
+        }
         
         // Toggle resolve button click
         const btnToggle = tr.querySelector(".btn-toggle-resolve");
@@ -308,9 +420,9 @@ function renderMisconductTable() {
                     }
                 }
                 
-                modal.classList.remove("active");
-                
+                // รอให้ยืนยัน PIN สำเร็จก่อนจึงปิด modal เพื่อรักษาข้อความกรณีกรอก PIN ผิด/ยกเลิก
                 requestLogin("STUDENT_AFFAIRS", async (pin, userName) => {
+                    modal.classList.remove("active");
                     setLoader(true);
                     let resolutionFull = "";
                     if (newStatus) {
@@ -340,6 +452,7 @@ function renderMisconductTable() {
                         }
                     } else {
                         setLoader(false);
+                        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้", "error");
                     }
                 });
             };
@@ -367,7 +480,6 @@ window.deleteMisconduct = function(id) {
 };
 
 function executeDeleteMisconduct(id) {
-    
     requestLogin("STUDENT_AFFAIRS", async () => {
         setLoader(true);
         const db = getSupabase();
@@ -383,27 +495,34 @@ function executeDeleteMisconduct(id) {
             } finally {
                 setLoader(false);
             }
+        } else {
+            setLoader(false);
+            showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้", "error");
         }
     });
-};
+}
 
 // =========================================================
 // Search & Select Student for Misconduct
 // =========================================================
 
-function handleMisconductSearch(query) {
-    selectedMisconductStudent = null;
-    document.getElementById("selected-student-display").classList.add("hidden");
+function handleMisconductSearch(query, options = {}) {
+    const trimmedQuery = String(query || "").trim();
+    const keepCurrentSelection = options.preserveSelection && selectedMisconductStudent && trimmedQuery === String(selectedMisconductStudent.fullName || "").trim();
+    if (!keepCurrentSelection) {
+        selectedMisconductStudent = null;
+        document.getElementById("selected-student-display").classList.add("hidden");
+    }
     
     const dropdown = document.getElementById("misconduct-student-dropdown");
     dropdown.innerHTML = "";
     
-    if (!query.trim()) {
+    if (!trimmedQuery) {
         dropdown.classList.remove("active");
         return;
     }
     
-    const qLower = query.toLowerCase().trim();
+    const qLower = trimmedQuery.toLowerCase();
     // กรองเฉพาะนักเรียนที่ยังศึกษาอยู่ (status !== 'ออก' และ no !== 99)
     const activeStudents = students.filter(s => {
         const isOut = String(s.status || '').trim() === 'ออก';
@@ -411,10 +530,18 @@ function handleMisconductSearch(query) {
         return !isOut && !isNo99;
     });
     
-    const filtered = activeStudents.filter(s => 
-        (s.fullName && s.fullName.toLowerCase().includes(qLower)) || 
-        (s.studentId && String(s.studentId).includes(qLower))
-    ).slice(0, 15);
+    const allMatched = activeStudents.filter(s => {
+        const classStr = `${s.grade}/${s.room}`.toLowerCase();
+        const shortClassStr = classStr.replace('ม.', '');
+        return (
+            (s.fullName && s.fullName.toLowerCase().includes(qLower)) ||
+            (s.studentId && String(s.studentId).toLowerCase().includes(qLower)) ||
+            classStr.includes(qLower) ||
+            shortClassStr.includes(qLower)
+        );
+    });
+    const maxShow = 25;
+    const filtered = allMatched.slice(0, maxShow);
     
     if (filtered.length === 0) {
         dropdown.innerHTML = '<div class="dropdown-item" style="color: var(--text-muted); padding: 8px 12px; cursor: default;">ไม่พบนักเรียน</div>';
@@ -429,6 +556,13 @@ function handleMisconductSearch(query) {
             };
             dropdown.appendChild(div);
         });
+        if (allMatched.length > maxShow) {
+            const hintDiv = document.createElement("div");
+            hintDiv.className = "dropdown-item";
+            hintDiv.style.cssText = "padding: 8px 12px; color: #64748b; font-size: 12px; cursor: default; background: #f8fafc;";
+            hintDiv.innerText = `แสดง ${maxShow} จาก ${allMatched.length} รายการ (พิมพ์เพิ่มเพื่อกรองให้แคบลง)`;
+            dropdown.appendChild(hintDiv);
+        }
     }
     dropdown.classList.add("active");
 }
@@ -483,7 +617,7 @@ async function submitMisconduct(pinCode, userName = null) {
                 id: newId,
                 date: dateInput,
                 student_id: studentId,
-                description: descInput,
+                description: descInput.trim(),
                 recorder: teacherCode,
                 resolved: false,
                 resolution: ""
@@ -513,9 +647,14 @@ async function submitMisconduct(pinCode, userName = null) {
 // Keypad & PIN Verification Modal
 // =========================================================
 
-function openPinModal(title, roleRequired, onSuccess) {
+function openPinModal(title, roleRequired, onSuccess, subtitleOverride = null) {
     document.getElementById("pin-modal-title").innerText = title;
-    document.getElementById("pin-modal-subtitle").innerText = roleRequired === "ADMIN" ? "กรุณากรอกรหัสผู้ดูแลระบบ" : "กรุณากรอกรหัสผ่านเพื่อยืนยันสิทธิ์";
+    const defaultSubtitle = roleRequired === "ADMIN"
+        ? "กรุณากรอกรหัสผู้ดูแลระบบ"
+        : (roleRequired === "STUDENT_AFFAIRS" || roleRequired === "STUDENT_AFFAIRS_ONLY"
+            ? "กรุณากรอกรหัส PIN ฝ่ายกิจการนักเรียน หรือ Admin"
+            : "กรุณากรอกรหัสผ่านเพื่อยืนยันสิทธิ์");
+    document.getElementById("pin-modal-subtitle").innerText = subtitleOverride || defaultSubtitle;
     document.getElementById("pin-error-message").innerText = "";
     
     pinDigits = "";
@@ -623,7 +762,13 @@ window.requestLogin = function(roleRequired = "ANY", callback = null) {
             if (callback) callback(loggedInUser.pin, loggedInUser.name, loggedInUser.role);
             return;
         } else {
-            showToast("คุณไม่มีสิทธิ์ในการดำเนินรายการนี้ (เฉพาะแอดมินหรือฝ่ายกิจการฯ เท่านั้น)", "error");
+            const currentName = loggedInUser.name || "ผู้ใช้ปัจจุบัน";
+            openPinModal(
+                "ยืนยันสิทธิ์เพิ่มเติม",
+                roleRequired,
+                callback,
+                `บัญชี "${currentName}" ไม่มีสิทธิ์รายการนี้ กรุณากรอก PIN ฝ่ายกิจการนักเรียน หรือ Admin`
+            );
             return;
         }
     } else {
@@ -664,16 +809,22 @@ window.logout = function() {
 // =========================================================
 
 window.openRegisterModal = async function() {
-    await getUsersSafe();
+    await getUsersSafe(true);
     const select = document.getElementById("reg-teacher-select");
     if (!select) return;
     select.innerHTML = '<option value="">-- กรุณาเลือก --</option>';
     
     users.forEach(u => {
-        if (u.name !== "Admin") {
+        const isAdminRole = String(u.role || '').toUpperCase() === 'ADMIN' || String(u.name || '').trim().toLowerCase() === 'admin';
+        if (!isAdminRole) {
             const option = document.createElement("option");
             option.value = u.name;
-            option.innerText = `${u.name} ${u.code ? '(' + u.code + ')' : ''} ${u.hasPin ? '✅' : '❌'}`;
+            if (u.hasPin) {
+                option.disabled = true;
+                option.innerText = `${u.name} ${u.code ? '(' + u.code + ')' : ''} ✅ ตั้งรหัสแล้ว (ติดต่อ Admin)`;
+            } else {
+                option.innerText = `${u.name} ${u.code ? '(' + u.code + ')' : ''} ❌ ยังไม่มีรหัส`;
+            }
             select.appendChild(option);
         }
     });
@@ -704,6 +855,11 @@ window.handleRegisterSubmit = async function() {
     const pinVal = pinInput ? pinInput.value.trim() : "";
     let name = selectVal;
     
+    if (!selectVal) {
+        showToast("กรุณาเลือกรายชื่อผู้ต้องการลงทะเบียน", "error");
+        return;
+    }
+
     if (selectVal === "NEW_TEACHER") {
         const newNameInput = document.getElementById("reg-new-teacher-name");
         name = newNameInput ? newNameInput.value.trim() : "";
@@ -711,13 +867,19 @@ window.handleRegisterSubmit = async function() {
             showToast("กรุณาระบุชื่อ-นามสกุลครูท่านใหม่", "error");
             return;
         }
+        const duplicateName = users.find(u => String(u.name || "").trim() === name);
+        if (duplicateName) {
+            showToast("มีรายชื่อคุณครูท่านนี้อยู่ในระบบแล้ว กรุณาเลือกจากรายการด้านบน", "warning");
+            return;
+        }
     }
     
-    if (!selectVal) {
-        showToast("กรุณาเลือกรายชื่อผู้ต้องการลงทะเบียน", "error");
+    const existingUser = users.find(u => String(u.name || "").trim() === String(name || "").trim());
+    if (existingUser && existingUser.hasPin) {
+        showToast("คุณครูท่านนี้ตั้งรหัส PIN ไว้แล้ว หากลืมรหัสกรุณาติดต่อ Admin", "error");
         return;
     }
-    
+
     if (!/^[0-9]{4}$/.test(pinVal)) {
         showToast("กรุณากรอกรหัส PIN เป็นตัวเลข 4 หลัก (0-9 เท่านั้น)", "error");
         return;
@@ -732,9 +894,8 @@ window.handleRegisterSubmit = async function() {
     const modalReg = document.getElementById("modal-register");
     if (modalReg) modalReg.classList.remove("active");
     
-    const existingUser = users.find(u => u.name === name);
     const existingRole = existingUser ? (existingUser.role || 'TEACHER') : 'TEACHER';
-    const existingCode = existingUser ? (existingUser.code || '') : '';
+    const existingCode = existingUser ? (existingUser.dbCode || existingUser.code || '') : '';
     await saveUserRegistration(name, existingCode, pinVal, existingRole);
 };
 
@@ -747,22 +908,33 @@ async function saveUserRegistration(name, code, pinCode, role) {
     }
     
     try {
-        let existingUser = users.find(u => u.name === name || (code && u.code === code));
+        let existingUser = users.find(u => String(u.name || "").trim() === String(name || "").trim() || (code && u.dbCode === code));
         let assignedCode = code;
         
         if (existingUser) {
-            // ครูเดิมในระบบ -> ใช้ update ตามรหัสครูหรือชื่อ (ไม่เสี่ยง Error ON CONFLICT)
-            assignedCode = existingUser.code || code || ('T' + String(users.length + 1).padStart(3, '0'));
-            const updateFilter = existingUser.code ? { code: existingUser.code } : { name: name };
-            const { error } = await db.from('usr')
-                .update({
-                    pin: pinCode,
-                    role: role || existingUser.role || 'TEACHER'
-                })
-                .match(updateFilter);
+            // ใช้ id หรือ name (UNIQUE NOT NULL ใน usr) ป้องกันปัญหา match ด้วย code จำลองแล้วไม่อัปเดตใน DB
+            assignedCode = existingUser.dbCode || code || ('T' + String(users.length + 1).padStart(3, '0'));
+            const updatePayload = {
+                pin: pinCode,
+                role: role || existingUser.role || 'TEACHER'
+            };
+            if (!existingUser.dbCode && assignedCode) {
+                updatePayload.code = assignedCode;
+            }
+            let query = db.from('usr').update(updatePayload);
+            if (existingUser.id) {
+                query = query.eq('id', existingUser.id);
+            } else {
+                query = query.eq('name', existingUser.name);
+            }
+            const { data: updatedRows, error } = await query.select();
             if (error) throw error;
+            if (!updatedRows || updatedRows.length === 0) {
+                throw new Error("ไม่พบข้อมูลคุณครูในฐานข้อมูลเพื่ออัปเดต");
+            }
             
-            existingUser.code = assignedCode;
+            existingUser.dbCode = updatedRows[0].code || assignedCode;
+            existingUser.code = existingUser.dbCode;
             existingUser.pin = pinCode;
             existingUser.hasPin = true;
             if (role) existingUser.role = role;
@@ -778,16 +950,19 @@ async function saveUserRegistration(name, code, pinCode, role) {
             });
             assignedCode = 'T' + String(maxNum + 1).padStart(3, '0');
             
-            const { error } = await db.from('usr').insert({
+            const { data: insertedRows, error } = await db.from('usr').insert({
                 code: assignedCode,
                 name: name,
                 pin: pinCode,
                 role: role || 'TEACHER'
-            });
+            }).select();
             if (error) throw error;
             
+            const inserted = (insertedRows && insertedRows[0]) ? insertedRows[0] : {};
             users.push({
-                code: assignedCode,
+                id: inserted.id || null,
+                dbCode: inserted.code || assignedCode,
+                code: inserted.code || assignedCode,
                 name: name,
                 role: role || 'TEACHER',
                 pin: pinCode,
@@ -815,19 +990,36 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (saved) loggedInUser = saved;
     }
     updateUserSessionUI();
-    // Open Add Misconduct Modal
+    // Open Add Misconduct Modal (ล้างค่าค้างจากรอบก่อนทุกครั้ง)
     const btnOpen = document.getElementById("btn-open-add-misconduct");
     if (btnOpen) {
         btnOpen.onclick = () => {
-            document.getElementById("misconduct-date-input").value = getLocalDateString();
+            selectedMisconductStudent = null;
+            const dateEl = document.getElementById("misconduct-date-input");
+            if (dateEl) dateEl.value = getLocalDateString();
+            const searchEl = document.getElementById("misconduct-student-search");
+            if (searchEl) searchEl.value = "";
+            const descEl = document.getElementById("misconduct-desc-input");
+            if (descEl) descEl.value = "";
+            const ddEl = document.getElementById("misconduct-student-dropdown");
+            if (ddEl) {
+                ddEl.innerHTML = "";
+                ddEl.classList.remove("active");
+            }
+            const dispEl = document.getElementById("selected-student-display");
+            if (dispEl) dispEl.classList.add("hidden");
             document.getElementById("modal-add-misconduct").classList.add("active");
         };
     }
     
-    // Filter Change
+    // Filter Change & Table Search
     const filterSelect = document.getElementById("misconduct-filter-select");
     if (filterSelect) {
         filterSelect.onchange = () => renderMisconductTable();
+    }
+    const tableSearch = document.getElementById("misconduct-table-search");
+    if (tableSearch) {
+        tableSearch.oninput = () => renderMisconductTable();
     }
     
     // Search Student
@@ -835,7 +1027,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (searchInput) {
         searchInput.oninput = (e) => handleMisconductSearch(e.target.value);
         searchInput.onfocus = (e) => {
-            if (e.target.value.trim()) handleMisconductSearch(e.target.value);
+            if (e.target.value.trim()) handleMisconductSearch(e.target.value, { preserveSelection: true });
         };
     }
     
@@ -898,6 +1090,20 @@ document.addEventListener("DOMContentLoaded", async () => {
             const dd = document.getElementById("misconduct-student-dropdown");
             if (dd) dd.classList.remove("active");
         };
+    });
+
+    // คลิกพื้นหลังเพื่อปิด Modal ข้อมูลทั่วไป (ยกเว้น modal-pin ที่ต้องกดปุ่มยกเลิก/ESC)
+    ["modal-add-misconduct", "modal-misconduct-details", "modal-misconduct-resolve", "modal-register"].forEach(modalId => {
+        const mEl = document.getElementById(modalId);
+        if (mEl) {
+            mEl.addEventListener("click", (e) => {
+                if (e.target === mEl) {
+                    mEl.classList.remove("active");
+                    const dd = document.getElementById("misconduct-student-dropdown");
+                    if (dd) dd.classList.remove("active");
+                }
+            });
+        }
     });
     
     // Keypad Buttons

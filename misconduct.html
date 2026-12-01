@@ -67,12 +67,28 @@
             display: flex;
             align-items: center;
             gap: 6px;
+            white-space: nowrap;
         }
 
         .misconduct-nav-title p {
             margin: 0;
             font-size: 11px;
             color: var(--text-muted, #64748b);
+        }
+
+        .header-session,
+        #session-logged-in,
+        #session-logged-out,
+        #user-session-name {
+            white-space: nowrap;
+        }
+
+        #user-session-name {
+            display: inline-block;
+            max-width: 140px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            vertical-align: bottom;
         }
 
         .nav-back-btn {
@@ -129,10 +145,35 @@
             .header-session {
                 font-size: 11px;
                 padding: 4px 8px;
+                gap: 4px;
+            }
+            #user-session-name {
+                max-width: 72px;
+                margin-right: 4px !important;
             }
             .misconduct-main-wrapper {
                 margin-top: 60px;
                 padding: 14px;
+            }
+            .misconduct-toolbar {
+                width: 100%;
+                flex-wrap: wrap;
+            }
+            #misconduct-table-search {
+                flex: 1 1 100% !important;
+                width: 100% !important;
+            }
+            #misconduct-filter-select {
+                flex: 1 1 auto !important;
+                width: auto !important;
+            }
+            .misconduct-scroll-hint {
+                display: flex !important;
+            }
+            .misconduct-table-card .data-table th,
+            .misconduct-table-card .data-table td {
+                padding: 10px 10px;
+                font-size: 13px;
             }
         }
 
@@ -142,6 +183,40 @@
             max-width: 1200px;
             margin-left: auto;
             margin-right: auto;
+        }
+
+        .misconduct-toolbar {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .misconduct-table-card {
+            background: white;
+            border-radius: 16px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.04);
+            border: 1px solid var(--border-color);
+        }
+
+        .misconduct-table-card .table-responsive {
+            overflow-x: auto;
+            overflow-y: visible;
+            border-radius: 16px;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        .misconduct-table-card .data-table {
+            min-width: 760px;
+        }
+
+        .misconduct-scroll-hint {
+            display: none;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            color: #64748b;
+            margin: 0 0 8px 4px;
         }
 
         .searchable-select-container {
@@ -244,26 +319,33 @@
 
     <!-- Main Content -->
     <main class="misconduct-main-wrapper">
-        <div class="view-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 15px;">
+        <div class="view-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 15px;">
             <div>
                 <h1 style="margin: 0; font-size: 1.5rem; font-weight: 700; color: #1e293b;">บันทึกแจ้งพฤติกรรมนักเรียน</h1>
                 <p style="margin: 4px 0 0 0; color: #64748b; font-size: 13px;">บันทึกการทำผิดระเบียบ สถานะการแก้ไข และการตรวจสอบความถูกต้อง</p>
             </div>
-            <div style="display: flex; gap: 10px; align-items: center;">
-                <select id="misconduct-filter-select" class="form-control" style="width: 150px; padding: 8px; border-radius: 8px;">
+            <div class="misconduct-toolbar">
+                <input type="text" id="misconduct-table-search" class="form-control" placeholder="ค้นหาชื่อ, ชั้น, หรือความผิด..." style="width: 220px; padding: 8px 12px; border-radius: 8px;">
+                <select id="misconduct-filter-select" class="form-control" style="width: 145px; padding: 8px; border-radius: 8px;">
                     <option value="ALL">ทั้งหมด</option>
                     <option value="RESOLVED">แก้ไขแล้ว</option>
                     <option value="UNRESOLVED">ยังไม่แก้ไข</option>
                 </select>
-                <button class="btn btn-danger" id="btn-open-add-misconduct" style="padding: 9px 18px; border-radius: 10px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px;">
+                <button class="btn btn-danger" id="btn-open-add-misconduct" style="padding: 9px 18px; border-radius: 10px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;">
                     <i class="fa-solid fa-plus"></i> เพิ่มบันทึก
                 </button>
             </div>
         </div>
 
+        <div class="misconduct-scroll-hint">
+            <i class="fa-solid fa-arrows-left-right"></i>
+            <span>เลื่อนตารางซ้าย-ขวาเพื่อดูคอลัมน์ทั้งหมด (แตะแถวเพื่อดูรายละเอียด)</span>
+        </div>
+
         <!-- Misconduct Table -->
-        <div class="table-responsive" style="background: white; border-radius: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.04); overflow: hidden; border: 1px solid var(--border-color);">
-            <table class="data-table">
+        <div class="misconduct-table-card">
+            <div class="table-responsive">
+                <table class="data-table">
                 <thead>
                     <tr>
                         <th class="txt-center" style="width: 60px;">สถานะ</th>
@@ -280,7 +362,8 @@
                 <tbody id="misconduct-table-tbody">
                     <!-- ข้อมูลดึงจาก Supabase และเรนเดอร์โดย misconduct.js -->
                 </tbody>
-            </table>
+                </table>
+            </div>
         </div>
     </main>
 
@@ -367,21 +450,25 @@
 
     <!-- Modal 3: บันทึกการแก้ไขความประพฤติ (Misconduct Resolve Modal) -->
     <div id="modal-misconduct-resolve" class="modal-overlay" style="z-index: 2400;">
-        <div class="modal-box" style="max-width: 420px; padding: 25px; border-radius: var(--radius-lg); background: var(--bg-card); box-shadow: var(--shadow-lg);">
-            <h2 id="misconduct-resolve-title" style="color: var(--text-main); font-size: 1.3rem; margin-bottom: 15px; font-weight: 700;">บันทึกการแก้ไขความประพฤติ</h2>
-            
-            <div id="misconduct-resolve-input-group" class="form-group" style="margin-bottom: 20px;">
-                <label for="misconduct-resolution-input" style="font-size: 0.9rem; color: var(--text-muted); display: block; margin-bottom: 8px;">ระบุรายละเอียดการแก้ไข (เช่น บำเพ็ญประโยชน์, พบผู้ปกครอง)</label>
-                <textarea id="misconduct-resolution-input" class="form-control" rows="3" placeholder="ตัวอย่าง: บำเพ็ญประโยชน์ทำความสะอาดห้องเรียน" style="width: 100%; border-radius: var(--radius-md); padding: 8px; border: 1px solid var(--border-color);"></textarea>
+        <div class="modal-box" style="max-width: 440px; border-radius: 16px; background: var(--bg-card); box-shadow: var(--shadow-lg);">
+            <div class="modal-header">
+                <h2 id="misconduct-resolve-title" style="color: var(--text-main); font-size: 1.15rem; margin: 0; font-weight: 700;">บันทึกการแก้ไขความประพฤติ</h2>
+                <button class="modal-close-btn close-modal-trigger"><i class="fa-solid fa-xmark"></i></button>
             </div>
-            
-            <p id="misconduct-resolve-confirm-text" style="color: var(--text-muted); font-size: 0.95rem; line-height: 1.6; margin-bottom: 20px; display: none;">
-                คุณแน่ใจหรือไม่ว่าต้องการยกเลิกสถานะการแก้ไขความประพฤติของนักเรียนท่านนี้?
-            </p>
-            
-            <div class="form-actions" style="justify-content: flex-end; gap: 10px; display: flex; width: 100%;">
-                <button class="btn btn-secondary" id="btn-cancel-misconduct-resolve" style="padding: 10px 15px;">ยกเลิก</button>
-                <button class="btn btn-primary" id="btn-submit-misconduct-resolve" style="padding: 10px 15px; font-weight: 600;">ตกลง</button>
+            <div class="modal-body">
+                <div id="misconduct-resolve-input-group" class="form-group" style="margin-bottom: 16px;">
+                    <label for="misconduct-resolution-input" style="font-size: 0.9rem; color: var(--text-muted); display: block; margin-bottom: 8px;">ระบุรายละเอียดการแก้ไข (เช่น บำเพ็ญประโยชน์, พบผู้ปกครอง)</label>
+                    <textarea id="misconduct-resolution-input" class="form-control" rows="3" placeholder="ตัวอย่าง: บำเพ็ญประโยชน์ทำความสะอาดห้องเรียน" style="width: 100%; border-radius: var(--radius-md); padding: 8px; border: 1px solid var(--border-color);"></textarea>
+                </div>
+                
+                <p id="misconduct-resolve-confirm-text" style="color: var(--text-muted); font-size: 0.95rem; line-height: 1.6; margin: 0 0 18px 0; display: none;">
+                    คุณแน่ใจหรือไม่ว่าต้องการยกเลิกสถานะการแก้ไขความประพฤติของนักเรียนท่านนี้?
+                </p>
+                
+                <div class="form-actions" style="justify-content: flex-end; gap: 10px; display: flex; width: 100%; margin-top: 8px;">
+                    <button class="btn btn-secondary" id="btn-cancel-misconduct-resolve" style="padding: 10px 15px;">ยกเลิก</button>
+                    <button class="btn btn-primary" id="btn-submit-misconduct-resolve" style="padding: 10px 15px; font-weight: 600;">ตกลง</button>
+                </div>
             </div>
         </div>
     </div>
@@ -486,6 +573,6 @@
     
     <!-- Custom Frontend JavaScript -->
     <script src="config.js?v=sbwk_clean" charset="utf-8"></script>
-    <script src="misconduct.js?v=20261027_v8" charset="utf-8"></script>
+    <script src="misconduct.js?v=20261130_v1" charset="utf-8"></script>
 </body>
 </html>

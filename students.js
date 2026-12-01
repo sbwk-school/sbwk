@@ -22,10 +22,165 @@ window.isSheetEditMode = false; // โหมดแก้ไขตารางเ
 window.newRowCounter = 1;
 
 // =========================================================================
+// Shared Safe Helpers (Escaping, Config, Gender, Pagination, Batch DB)
+// =========================================================================
+function getAppConfig() {
+    if (typeof window !== "undefined") {
+        if (window.GLOBAL_CONFIG) return window.GLOBAL_CONFIG;
+        if (window.config) return window.config;
+    }
+    if (typeof GLOBAL_CONFIG !== "undefined") return GLOBAL_CONFIG;
+    return {};
+}
+
+function normalizeStudentId5(rawId) {
+    const trimmed = String(rawId || "").trim();
+    if (!trimmed) return "";
+    if (/^\d{1,4}$/.test(trimmed)) {
+        return trimmed.padStart(5, "0");
+    }
+    return trimmed;
+}
+
+function getStudentIdCheckVariants(rawId) {
+    const norm = normalizeStudentId5(rawId);
+    if (!norm) return [];
+    const variants = [norm];
+    if (/^0+\d+$/.test(norm)) {
+        let cur = norm;
+        while (cur.length > 1 && cur.startsWith("0")) {
+            cur = cur.slice(1);
+            if (!variants.includes(cur)) variants.push(cur);
+        }
+    }
+    return variants;
+}
+
+window.autoFormatStudentIdInput = function (el) {
+    if (!el) return;
+    const normalized = normalizeStudentId5(el.value);
+    if (el.value !== normalized) {
+        el.value = normalized;
+    }
+};
+
+function escapeStudentHtml(text) {
+    if (text === null || text === undefined) return "";
+    return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+}
+
+function resolveStudentGender(sOrName) {
+    const isObj = (sOrName && typeof sOrName === "object");
+    const name = String(isObj ? (sOrName.fullName || "") : (sOrName || "")).trim();
+    const rawGender = isObj ? String(sOrName.gender || "").trim() : "";
+
+    if (
+        name.startsWith("ด.ญ.") ||
+        name.startsWith("ด.ญ ") ||
+        name.startsWith("เด็กหญิง") ||
+        name.startsWith("น.ส.") ||
+        name.startsWith("น.ส ") ||
+        name.startsWith("นางสาว") ||
+        name.startsWith("นาง")
+    ) {
+        return "2";
+    }
+    if (
+        name.startsWith("ด.ช.") ||
+        name.startsWith("ด.ช ") ||
+        name.startsWith("เด็กชาย") ||
+        name.startsWith("นาย")
+    ) {
+        return "1";
+    }
+    const gLower = rawGender.toLowerCase();
+    if (gLower === "2" || gLower === "หญิง" || gLower === "f" || gLower === "female") return "2";
+    if (gLower === "1" || gLower === "ชาย" || gLower === "m" || gLower === "male") return "1";
+    if (name.includes("ด.ญ.") || name.includes("น.ส.")) return "2";
+    return "1";
+}
+
+function syncRosterActionBarDisplay(isEditMode) {
+    const normAct = document.getElementById("normal-mode-actions");
+    const sheetAct = document.getElementById("sheet-mode-actions");
+    if (normAct) normAct.style.display = isEditMode ? "none" : "";
+    if (sheetAct) sheetAct.style.display = isEditMode ? "flex" : "none";
+}
+
+async function fetchAllStudentRows(db, tableName, selectCols = '*', orderList = []) {
+    if (!db) return { data: [], error: new Error("No database connection") };
+    const pageSize = 1000;
+    let allRows = [];
+    let from = 0;
+    let applyOrder = Array.isArray(orderList) && orderList.length > 0;
+
+    while (true) {
+        let q = db.from(tableName).select(selectCols).range(from, from + pageSize - 1);
+        if (applyOrder) {
+            orderList.forEach(o => {
+                q = q.order(o.col, { ascending: o.ascending !== false });
+            });
+        }
+        let { data, error } = await q;
+
+        if (error && applyOrder) {
+            applyOrder = false;
+            const retryRes = await db.from(tableName).select(selectCols).range(from, from + pageSize - 1);
+            data = retryRes.data;
+            error = retryRes.error;
+        }
+
+        if (error) {
+            return { data: allRows, error };
+        }
+        if (Array.isArray(data) && data.length > 0) {
+            allRows = allRows.concat(data);
+        }
+        if (!data || data.length < pageSize) {
+            break;
+        }
+        from += pageSize;
+    }
+
+    return { data: allRows, error: null };
+}
+
+async function commitRoomResequenceToDb(db, rows) {
+    if (!db) throw new Error("ไม่สามารถเชื่อมต่อฐานข้อมูล Supabase ได้");
+    if (!Array.isArray(rows) || rows.length === 0) return;
+
+    const { error } = await db.from('std').upsert(rows, { onConflict: 'student_id' });
+    if (error) {
+        const msg = String(error.message || "");
+        // Fallback เฉพาะกรณีตาราง std ยังไม่มีคอลัมน์ status / out_reason / out_date
+        if (msg.includes("out_reason") || msg.includes("out_date") || msg.includes("status") || msg.includes("column")) {
+            const fallbackRows = rows.map(r => ({
+                student_id: r.student_id,
+                full_name: r.full_name,
+                grade: r.grade,
+                room: r.room,
+                no: r.no,
+                gender: r.gender
+            }));
+            const { error: err2 } = await db.from('std').upsert(fallbackRows, { onConflict: 'student_id' });
+            if (err2) throw err2;
+        } else {
+            throw error;
+        }
+    }
+}
+
+// =========================================================================
 // 🔐 ระบบยืนยันสิทธิ์สำหรับผู้ดูแลระบบและครูวิชาการ (Academic & Admin Auth Gate)
 // =========================================================================
 let academicPinDigits = "";
 let pendingAcademicCallback = null;
+let isVerifyingAcademicPin = false;
 
 // ตรวจสอบว่าในเซสชันปัจจุบันปลดล็อกสิทธิ์แล้วหรือไม่ (ADMIN หรือ ACADEMIC)
 window.isAcademicAuthorized = function() {
@@ -72,21 +227,22 @@ window.updateAuthBadgeUI = function() {
             // ตัดคำนำหน้าเหมือนหน้าหลัก (index.html)
             shortName = shortName.replace(/^(นาย|นางสาว|นาง|ด\.ช\.|ด\.ญ\.|คุณครู|ครู)\s*/, '');
             shortName = shortName.split(/\s+/)[0];
-            if (userNameSpan) userNameSpan.innerText = shortName;
+            if (userNameSpan) {
+                userNameSpan.innerText = shortName;
+                userNameSpan.title = isAcademicAuthorized()
+                    ? `${user.name} (มีสิทธิ์แก้ไขทะเบียน)`
+                    : `${user.name} (โหมดอ่านอย่างเดียว — กดแก้ไขเพื่อปลดล็อกด้วย PIN วิชาการ)`;
+            }
         }
     } else {
         if (loggedOutSpan) loggedOutSpan.style.display = 'inline-flex';
         if (loggedInSpan) loggedInSpan.style.display = 'none';
     }
-
-    const badgeContainer = document.getElementById("student-auth-badge-container");
-    if (badgeContainer) {
-        badgeContainer.style.display = 'none';
-    }
 };
 
 // คลิกเข้าสู่ระบบ
 window.handleStudentAuthClick = function() {
+    pendingAcademicCallback = null;
     openAcademicPinModal("เข้าสู่ระบบ / ปลดล็อก");
 };
 
@@ -102,12 +258,17 @@ window.handleStudentLogoutClick = function() {
         sessionStorage.removeItem("sbwk_admin_auth");
         sessionStorage.removeItem("sbwk_admin_user");
 
+        // ปิด Modal แก้ไข/ลบ/นำเข้าที่อาจเปิดค้างอยู่
+        ["modal-student", "modal-student-out-reason", "modal-student-in-confirm", "modal-student-delete-confirm", "modal-import"].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.style.display = "none";
+        });
+        const settingsPanel = document.getElementById("sheet-link-settings-panel");
+        if (settingsPanel) settingsPanel.style.display = "none";
+
         if (window.isSheetEditMode) {
             window.isSheetEditMode = false;
-            const normAct = document.getElementById("normal-mode-actions");
-            const sheetAct = document.getElementById("sheet-mode-actions");
-            if (normAct) normAct.style.display = "flex";
-            if (sheetAct) sheetAct.style.display = "none";
+            syncRosterActionBarDisplay(false);
             renderStudentList();
         }
 
@@ -142,6 +303,7 @@ window.openAcademicPinModal = function(actionName = "แก้ไขข้อม
     const modal = document.getElementById("modal-student-auth-pin");
     if (!modal) return;
 
+    isVerifyingAcademicPin = false;
     academicPinDigits = "";
     updateAcademicPinDots();
 
@@ -164,6 +326,7 @@ window.closeAcademicPinModal = function() {
         modal.style.display = "none";
         modal.classList.remove("active");
     }
+    isVerifyingAcademicPin = false;
     academicPinDigits = "";
     updateAcademicPinDots();
     pendingAcademicCallback = null;
@@ -185,34 +348,40 @@ function updateAcademicPinDots() {
 window.verifyAcademicPin = async function(enteredPin) {
     const pinStr = String(enteredPin).trim();
     let hasAuthorizedUsersInDb = false;
+    let dbQuerySucceeded = false;
 
     // 1. ค้นหาในตาราง usr ของ Supabase ก่อนเสมอ
     const db = getStudentsSupabase();
     if (db) {
         try {
             const { data, error } = await db.from('usr').select('name, pin, role, code');
-            if (!error && data && data.length > 0) {
+            if (!error && Array.isArray(data)) {
+                dbQuerySucceeded = true;
                 hasAuthorizedUsersInDb = data.some(u => {
                     const r = String(u.role || "").toUpperCase();
                     return r === 'ADMIN' || r === 'ACADEMIC' || r === 'วิชาการ' || r === 'ฝ่ายวิชาการ';
                 });
-                const matchedUser = data.find(u => String(u.pin || "").trim() === pinStr);
-                if (matchedUser) {
-                    const roleUpper = String(matchedUser.role || "").toUpperCase();
-                    if (roleUpper === 'ADMIN' || roleUpper === 'ACADEMIC' || roleUpper === 'วิชาการ' || roleUpper === 'ฝ่ายวิชาการ') {
-                        return {
-                            valid: true,
-                            userName: matchedUser.name,
-                            role: roleUpper
-                        };
-                    } else {
-                        return {
-                            valid: false,
-                            reason: "ROLE_NOT_ALLOWED",
-                            userName: matchedUser.name,
-                            role: matchedUser.role || "TEACHER"
-                        };
-                    }
+                const matchingUsers = data.filter(u => String(u.pin || "").trim() === pinStr);
+                const authorizedMatch = matchingUsers.find(u => {
+                    const roleUpper = String(u.role || "").toUpperCase();
+                    return roleUpper === 'ADMIN' || roleUpper === 'ACADEMIC' || roleUpper === 'วิชาการ' || roleUpper === 'ฝ่ายวิชาการ';
+                });
+                if (authorizedMatch) {
+                    return {
+                        valid: true,
+                        userName: authorizedMatch.name,
+                        role: String(authorizedMatch.role || "").toUpperCase(),
+                        code: authorizedMatch.code || ""
+                    };
+                }
+                if (matchingUsers.length > 0) {
+                    const first = matchingUsers[0];
+                    return {
+                        valid: false,
+                        reason: "ROLE_NOT_ALLOWED",
+                        userName: first.name,
+                        role: first.role || "TEACHER"
+                    };
                 }
             }
         } catch (e) {
@@ -220,9 +389,13 @@ window.verifyAcademicPin = async function(enteredPin) {
         }
     }
 
-    // 2. อนุญาตให้ใช้รหัส 9999 เฉพาะกรณีที่ฐานข้อมูลยังไม่มีบัญชี ADMIN/ACADEMIC เลยเท่านั้น
-    if (!hasAuthorizedUsersInDb && pinStr === "9999") {
-        return { valid: true, userName: "Admin (Setup)", role: "ADMIN" };
+    // 2. อนุญาต 9999 เฉพาะเมื่อ Query สำเร็จจริง และไม่มีบัญชี ADMIN/ACADEMIC ใน DB เลยเท่านั้น
+    if (dbQuerySucceeded && !hasAuthorizedUsersInDb && pinStr === "9999") {
+        return { valid: true, userName: "Admin (Setup)", role: "ADMIN", code: "" };
+    }
+
+    if (!dbQuerySucceeded) {
+        return { valid: false, reason: "DB_ERROR" };
     }
 
     return { valid: false, reason: "INVALID_PIN" };
@@ -230,13 +403,15 @@ window.verifyAcademicPin = async function(enteredPin) {
 
 // จัดการการกดปุ่มบน Keypad
 window.handleAcademicKeypadPress = async function(key) {
-    const errorMsg = document.getElementById("academic-pin-error");
-    if (errorMsg) errorMsg.innerText = "";
-
     if (key === "cancel") {
         closeAcademicPinModal();
         return;
     }
+
+    if (isVerifyingAcademicPin) return;
+
+    const errorMsg = document.getElementById("academic-pin-error");
+    if (errorMsg) errorMsg.innerText = "";
 
     if (key === "clear") {
         if (academicPinDigits.length > 0) {
@@ -246,44 +421,50 @@ window.handleAcademicKeypadPress = async function(key) {
         return;
     }
 
+    if (!/^[0-9]$/.test(String(key))) return;
+
     if (academicPinDigits.length < 4) {
-        academicPinDigits += key;
+        academicPinDigits += String(key);
         updateAcademicPinDots();
     }
 
     if (academicPinDigits.length === 4) {
+        isVerifyingAcademicPin = true;
+        const pinToCheck = academicPinDigits;
         if (errorMsg) errorMsg.innerText = "กำลังตรวจสอบสิทธิ์...";
         setLoader(true);
         setTimeout(async () => {
             try {
-                const res = await verifyAcademicPin(academicPinDigits);
+                const res = await verifyAcademicPin(pinToCheck);
                 setLoader(false);
                 if (res.valid) {
                     if (window.SBWK_SESSION) {
                         window.SBWK_SESSION.setUser({
                             name: res.userName || "ผู้ดูแลระบบ",
                             role: res.role || "ADMIN",
-                            pin: academicPinDigits
+                            code: res.code || "",
+                            pin: pinToCheck
                         });
                     }
                     sessionStorage.setItem("sbwk_academic_auth", "true");
                     sessionStorage.setItem("sbwk_academic_user", res.userName || "ผู้ดูแลระบบ");
                     sessionStorage.setItem("sbwk_academic_role", res.role || "ADMIN");
 
+                    const cb = pendingAcademicCallback;
                     updateAuthBadgeUI();
                     closeAcademicPinModal();
 
                     const roleTitle = res.role === "ADMIN" ? "ผู้ดูแลระบบ" : "ครูวิชาการ";
                     showToast(`ปลดล็อกโหมดแก้ไขเรียบร้อย: ${res.userName} (${roleTitle}) 🔓`, "success");
 
-                    if (typeof pendingAcademicCallback === "function") {
-                        const cb = pendingAcademicCallback;
-                        pendingAcademicCallback = null;
+                    if (typeof cb === "function") {
                         cb();
                     }
                 } else {
                     if (res.reason === "ROLE_NOT_ALLOWED") {
                         if (errorMsg) errorMsg.innerText = "⚠️ ไม่มีสิทธิ์";
+                    } else if (res.reason === "DB_ERROR") {
+                        if (errorMsg) errorMsg.innerText = "⚠️ เชื่อมต่อฐานข้อมูลไม่ได้ กรุณาลองใหม่";
                     } else {
                         if (errorMsg) errorMsg.innerText = "❌ รหัส PIN ไม่ถูกต้อง";
                     }
@@ -295,6 +476,8 @@ window.handleAcademicKeypadPress = async function(key) {
                 if (errorMsg) errorMsg.innerText = "เกิดข้อผิดพลาดในการตรวจสอบรหัส";
                 academicPinDigits = "";
                 updateAcademicPinDots();
+            } finally {
+                isVerifyingAcademicPin = false;
             }
         }, 150);
     }
@@ -316,10 +499,13 @@ window.addEventListener("keydown", (e) => {
     const pinModal = document.getElementById("modal-student-auth-pin");
     if (pinModal && (pinModal.style.display === "flex" || pinModal.classList.contains("active"))) {
         if (e.key >= '0' && e.key <= '9') {
+            e.preventDefault();
             handleAcademicKeypadPress(e.key);
         } else if (e.key === 'Backspace') {
+            e.preventDefault();
             handleAcademicKeypadPress('clear');
         } else if (e.key === 'Escape') {
+            e.preventDefault();
             closeAcademicPinModal();
         }
     }
@@ -332,21 +518,29 @@ function getStudentsSupabase() {
         if (cl) return cl;
     }
     if (window._supabaseInstance) return window._supabaseInstance;
-    if (typeof window.supabase !== "undefined" && typeof GLOBAL_CONFIG !== "undefined") {
-        window._supabaseInstance = window.supabase.createClient(GLOBAL_CONFIG.supabaseUrl, GLOBAL_CONFIG.supabaseKey);
+    const cfg = getAppConfig();
+    if (typeof window.supabase !== "undefined" && cfg && cfg.supabaseUrl && cfg.supabaseKey) {
+        window._supabaseInstance = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey);
         return window._supabaseInstance;
     }
     return null;
 }
 
-// Toast Notification
+// Toast Notification (รองรับ success / error / warning / info และป้องกัน XSS)
 function showToast(message, type = "success") {
     const container = document.getElementById("toast-container");
     if (!container) return;
     const toast = document.createElement("div");
     toast.className = `toast ${type}`;
+    const bgColor = type === 'success'
+        ? '#10b981'
+        : (type === 'error' ? '#ef4444' : (type === 'warning' ? '#f59e0b' : '#3b82f6'));
+    const iconClass = type === 'success'
+        ? 'fa-circle-check'
+        : (type === 'error' ? 'fa-circle-exclamation' : (type === 'warning' ? 'fa-triangle-exclamation' : 'fa-circle-info'));
+
     toast.style.cssText = `
-        background: ${type === 'success' ? '#10b981' : (type === 'error' ? '#ef4444' : '#3b82f6')};
+        background: ${bgColor};
         color: white;
         padding: 10px 18px;
         border-radius: 12px;
@@ -359,7 +553,12 @@ function showToast(message, type = "success") {
         gap: 8px;
         animation: fadeIn 0.25s ease;
     `;
-    toast.innerHTML = `<i class="fa-solid ${type === 'success' ? 'fa-circle-check' : (type === 'error' ? 'fa-circle-exclamation' : 'fa-circle-info')}"></i> <span>${message}</span>`;
+    const iconEl = document.createElement("i");
+    iconEl.className = `fa-solid ${iconClass}`;
+    const spanEl = document.createElement("span");
+    spanEl.textContent = String(message || "");
+    toast.appendChild(iconEl);
+    toast.appendChild(spanEl);
     container.appendChild(toast);
     setTimeout(() => {
         toast.remove();
@@ -405,6 +604,14 @@ function setLocalStatus(studentId, status, outReason = "", outDate = "") {
     } catch (e) {}
 }
 
+function removeLocalStatus(studentId) {
+    try {
+        const map = getLocalStatusMap();
+        delete map[String(studentId)];
+        localStorage.setItem("sbwk_student_status_map", JSON.stringify(map));
+    } catch (e) {}
+}
+
 // ฟังก์ชันแปลงวันที่เป็นภาษาไทย เช่น "2026-09-20" -> "20 ก.ย. 2569"
 function formatThaiDateDisplay(dateStr) {
     if (!dateStr) return "";
@@ -413,11 +620,12 @@ function formatThaiDateDisplay(dateStr) {
     if (match) {
         const yearAD = parseInt(match[1], 10);
         const yearBE = yearAD < 2400 ? yearAD + 543 : yearAD;
-        const monthIdx = parseInt(match[2], 10) - 1;
+        const monthNum = parseInt(match[2], 10);
+        const monthIdx = monthNum - 1;
         const day = parseInt(match[3], 10);
+        if (monthNum < 1 || monthNum > 12 || day < 1 || day > 31) return str;
         const thaiMonths = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
-        const monthName = (monthIdx >= 0 && monthIdx < 12) ? thaiMonths[monthIdx] : match[2];
-        return `${day} ${monthName} ${yearBE}`;
+        return `${day} ${thaiMonths[monthIdx]} ${yearBE}`;
     }
     return str;
 }
@@ -442,15 +650,9 @@ function getStudentOutRemark(s) {
     return "ย้ายออก";
 }
 
-// Helper ตรวจสอบเพศ: 1 = ชาย, 2 = หญิง (อิงจากคำนำหน้าชื่อเป็นหลัก เพื่อความแม่นยำ 100%)
+// Helper ตรวจสอบเพศ: 1 = ชาย, 2 = หญิง
 function getStudentGenderSortKey(s) {
-    const name = String(s.fullName || "").trim();
-    if (name.startsWith("ด.ช.") || name.startsWith("เด็กชาย") || name.startsWith("นาย")) return 1;
-    if (name.startsWith("ด.ญ.") || name.startsWith("เด็กหญิง") || name.startsWith("น.ส.") || name.startsWith("นางสาว") || name.startsWith("นาง")) return 2;
-    if (String(s.gender) === "2" || String(s.gender) === "หญิง") return 2;
-    if (String(s.gender) === "1" || String(s.gender) === "ชาย") return 1;
-    if (name.includes("ด.ญ.") || name.includes("น.ส.")) return 2;
-    return 1;
+    return resolveStudentGender(s) === "2" ? 2 : 1;
 }
 
 // ฟังก์ชันจัดเรียงนักเรียน: ชั้น -> ห้อง -> สถานะ (เข้าก่อน ออกทีหลัง) -> เพศ (ชายก่อน หญิง) -> เลขประจำตัว นร. (น้อยไปมาก)
@@ -546,30 +748,51 @@ window.loadStudents = async function() {
     if (!db) {
         setLoader(false);
         showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้", "error");
+        populateClassRoomDropdown();
+        updateSummaryCounters();
+        updateAuthBadgeUI();
+        initAcademicPinKeypad();
         return;
     }
 
     try {
-        // ดึงจากตาราง std
-        const { data, error } = await db
-            .from('std')
-            .select('*')
-            .order('grade', { ascending: true })
-            .order('room', { ascending: true })
-            .order('no', { ascending: true });
+        // ดึงจากตาราง std แบบ Pagination (.range) ป้องกันการตัดข้อมูลที่ 1,000 แถว
+        const { data, error } = await fetchAllStudentRows(db, 'std', '*', [
+            { col: 'grade', ascending: true },
+            { col: 'room', ascending: true },
+            { col: 'no', ascending: true }
+        ]);
 
         if (error) throw error;
 
+        const freshStatusMap = {};
         const rawList = (data || []).map(r => {
-            const sId = String(r.student_id);
+            const sId = String(r.student_id || "").trim();
             const cachedInfo = getStudentStatusInfo(sId);
-            // ตรวจสอบสถานะ: ถ้าไม่มีระบุไว้ แต่ r.no เคยเป็น 99 ให้ถือว่าเป็น "ออก" เพื่อรักษาประวัติเดิม
-            const currentStatus = r.status || cachedInfo.status || (parseInt(r.no, 10) === 99 ? "ออก" : "เข้า");
-            const currentReason = r.out_reason || cachedInfo.outReason || "";
-            const currentDate = r.out_date || cachedInfo.outDate || "";
+            const hasDbStatus = !!(r.status && String(r.status).trim());
+            const currentStatus = hasDbStatus
+                ? String(r.status).trim()
+                : (parseInt(r.no, 10) === 99 ? "ออก" : (cachedInfo.status || "เข้า"));
+
+            // ถ้า DB มีสถานะ "เข้า" ชัดเจน จะไม่ดึง outReason/outDate เก่าจาก localStorage กลับมาทับ
+            const currentReason = (currentStatus === "ออก")
+                ? (r.out_reason || (!hasDbStatus ? cachedInfo.outReason : "") || "")
+                : "";
+            const currentDate = (currentStatus === "ออก")
+                ? (r.out_date || (!hasDbStatus ? cachedInfo.outDate : "") || "")
+                : "";
+
+            freshStatusMap[sId] = {
+                status: currentStatus,
+                outReason: currentReason,
+                outDate: currentDate
+            };
+
             const rawG = String(r.grade || "").trim();
             const normG = rawG.startsWith("ม.") ? rawG : `ม.${rawG.replace(/[^0-9]/g, "") || "1"}`;
-            
+            const composedName = `${r.prefix || ""}${r.first_name || r.name || ""}${r.last_name || r.surname ? " " + (r.last_name || r.surname) : ""}`.trim();
+            const fullName = String(r.full_name || composedName || "").trim();
+
             let currentNo = parseInt(r.no, 10) || 1;
             if (currentStatus === "ออก") {
                 currentNo = 99;
@@ -577,16 +800,20 @@ window.loadStudents = async function() {
 
             return {
                 studentId: sId,
-                fullName: r.full_name || "",
+                fullName: fullName,
                 grade: normG,
                 room: String(r.room || "").trim(),
                 no: currentNo,
-                gender: r.gender || "1",
+                gender: resolveStudentGender({ fullName: fullName, gender: r.gender }),
                 status: currentStatus, // "เข้า" หรือ "ออก"
                 outReason: currentReason,
                 outDate: currentDate
             };
         });
+
+        try {
+            localStorage.setItem("sbwk_student_status_map", JSON.stringify(freshStatusMap));
+        } catch (e) {}
 
         // จัดเรียงตามเกณฑ์: เข้าก่อน ออกทีหลัง -> เพศ -> เลขประจำตัวนักเรียน
         window.studentsRoster = sortStudentsRoster(rawList);
@@ -614,66 +841,70 @@ window.loadStudents = async function() {
         // โหลดข้อมูลครูและครูที่ปรึกษา
         await loadTeachersAndAdvisors();
 
-        // ซิงค์ปีการศึกษาและภาคเรียนที่แอคทีฟจากตาราง academic_years ใน Supabase (และ sbwk_system_settings)
+        // ซิงค์ปีการศึกษาและภาคเรียนจาก school_settings (ถ้ามี) และ academic_years
         try {
-            const { data: yearData } = await db.from('academic_years').select('*').eq('is_current', true).limit(1);
-            if (yearData && yearData.length > 0) {
-                const actYear = yearData[0];
-                let yr = String(actYear.year || "2569");
-                const today = getTodayIsoDate();
-                let term = "1";
-                if (actYear.term2_start && actYear.term2_end && today >= actYear.term2_start && today <= actYear.term2_end) {
-                    term = "2";
+            if (typeof window.syncSchoolSettingsFromCloud === "function") {
+                await window.syncSchoolSettingsFromCloud();
+            }
+            const cfg = getAppConfig();
+            let yr = cfg && cfg.academicYear ? String(cfg.academicYear).replace(/[^0-9]/g, "") : "";
+            let term = cfg && cfg.semester ? String(cfg.semester).replace(/[^0-9]/g, "") : "";
+
+            if (!yr || !term) {
+                const { data: yearData } = await db.from('academic_years').select('*').eq('is_current', true).limit(1);
+                if (yearData && yearData.length > 0) {
+                    const actYear = yearData[0];
+                    if (!yr) yr = String(actYear.year || "2569");
+                    const today = getTodayIsoDate();
+                    if (!term) {
+                        term = (actYear.term2_start && actYear.term2_end && today >= actYear.term2_start && today <= actYear.term2_end) ? "2" : "1";
+                    }
                 }
+            }
+
+            try {
                 const saved = localStorage.getItem("sbwk_system_settings");
                 if (saved) {
                     const parsed = JSON.parse(saved);
                     if (parsed.current_term) term = String(parsed.current_term);
                     if (parsed.academic_year) yr = String(parsed.academic_year);
                 }
-                if (window.GLOBAL_CONFIG) {
-                    window.GLOBAL_CONFIG.academicYear = `ปีการศึกษา ${yr}`;
-                    window.GLOBAL_CONFIG.semester = `ภาคเรียนที่ ${term}`;
-                }
+            } catch (le) {}
 
-                // อัปเดตค่าลงในช่อง input ทันทีตั้งแต่ตอนเริ่มโหลดหน้าเว็บ
-                const termInput = document.getElementById("pdf-input-term");
-                const yearInput = document.getElementById("pdf-input-year");
-                if (termInput) termInput.value = term;
-                if (yearInput) yearInput.value = yr;
+            term = term || "1";
+            yr = yr || "2569";
+
+            if (cfg && typeof cfg === "object") {
+                cfg.academicYear = `ปีการศึกษา ${yr}`;
+                cfg.semester = `ภาคเรียนที่ ${term}`;
             }
+
+            const termInput = document.getElementById("pdf-input-term");
+            const yearInput = document.getElementById("pdf-input-year");
+            if (termInput) termInput.value = term;
+            if (yearInput) yearInput.value = yr;
         } catch (e) {
             console.warn("Could not sync academic_years in students:", e);
         }
 
-        // สลับไปยังแท็บเริ่มต้น (ค่าเริ่มต้นคือ แดชบอร์ด ตามคำสั่งผู้ใช้ หรือจำค่าเดิม)
+        // สลับไปยังแท็บเริ่มต้น
         const urlParams = new URLSearchParams(window.location.search);
         const targetTab = urlParams.get('tab') || localStorage.getItem("sbwk_students_active_tab") || "dashboard";
         switchStudentsMainTab(targetTab);
     } catch (err) {
         console.error("loadStudents error:", err);
         showToast("เกิดข้อผิดพลาดในการโหลดข้อมูลนักเรียน", "error");
+        populateClassRoomDropdown();
+        updateSummaryCounters();
+        updateAuthBadgeUI();
+        initAcademicPinKeypad();
     } finally {
         setLoader(false);
     }
 };
 
-// อัปเดตตัวเลขนับสรุปด้านบน
+// อัปเดตตัวเลขนับสรุปด้านบน (รีเฟรชแดชบอร์ดเมื่ออยู่ในแท็บแดชบอร์ด)
 function updateSummaryCounters() {
-    const list = window.studentsRoster || [];
-    const total = list.length;
-    let inCount = 0;
-    let outCount = 0;
-
-    list.forEach(s => {
-        if (s.status === "ออก") outCount++;
-        else inCount++;
-    });
-
-    if (document.getElementById("stat-total-students")) document.getElementById("stat-total-students").innerText = total.toLocaleString();
-    if (document.getElementById("stat-in-students")) document.getElementById("stat-in-students").innerText = inCount.toLocaleString();
-    if (document.getElementById("stat-out-students")) document.getElementById("stat-out-students").innerText = outCount.toLocaleString();
-
     if (window.currentMainTab === "dashboard" && typeof renderStudentsDashboard === "function") {
         renderStudentsDashboard();
     }
@@ -711,7 +942,10 @@ window.switchStudentsMainTab = function(tabName) {
     } else if (tabName === "roster") {
         renderStudentList();
     } else if (tabName === "teachers") {
-        renderTeachersAdvisorsView();
+        const hasRenderedGrid = !!document.getElementById("teachers-rooms-grid")?.children.length;
+        if (!window.isTeachersEditMode || !hasRenderedGrid) {
+            renderTeachersAdvisorsView();
+        }
     }
 };
 
@@ -757,7 +991,10 @@ window.loadTeachersAndAdvisors = async function() {
         try {
             const { data: usersData, error: usrErr } = await db.from('usr').select('name, role, code').order('name');
             if (!usrErr && usersData) {
-                window.teachersList = usersData.map(u => u.name).filter(Boolean);
+                window.teachersList = usersData
+                    .filter(u => String(u.name || "").trim().toLowerCase() !== "admin")
+                    .map(u => u.name)
+                    .filter(Boolean);
                 populateTeachersDatalist();
             }
         } catch (e) {
@@ -790,7 +1027,7 @@ window.loadTeachersAndAdvisors = async function() {
 function populateTeachersDatalist() {
     const datalist = document.getElementById("teachers-datalist");
     if (!datalist) return;
-    datalist.innerHTML = (window.teachersList || []).map(name => `<option value="${name}">`).join("");
+    datalist.innerHTML = (window.teachersList || []).map(name => `<option value="${escapeStudentHtml(name)}">`).join("");
 }
 
 window.isTeachersEditMode = false;
@@ -853,17 +1090,19 @@ window.renderTeachersAdvisorsView = function() {
         else roomMap[key].female++;
     });
 
-    // 2. ถ้ามีข้อมูลห้องใน sbwk_room_advisors ให้นำมารวมด้วย เพื่อไม่ให้ห้องที่เคยตั้งไว้หายไป
-    const advisorsMap = getStoredAdvisorsMap();
+    // 2. รวมข้อมูลห้องจากหน่วยความจำคลาวด์และ localStorage (ใช้ regex ดึงเฉพาะตัวเลขป้องกัน NaN)
+    const advisorsMap = Object.assign({}, getStoredAdvisorsMap(), window.roomAdvisorsMap || {});
     Object.keys(advisorsMap || {}).forEach(k => {
         const cleanK = k.replace("ม.", "").trim();
         const parts = cleanK.split(/[\/-]/);
-        if (parts.length === 2 && parts[0] && parts[1]) {
-            const g = parts[0];
-            const r = parts[1];
-            const key = `${g}/${r}`;
-            if (!roomMap[key]) {
-                roomMap[key] = { grade: g, room: r, total: 0, male: 0, female: 0 };
+        if (parts.length === 2) {
+            const g = parts[0].replace(/[^0-9]/g, "").trim();
+            const r = parts[1].replace(/[^0-9]/g, "").trim();
+            if (g && r) {
+                const key = `${g}/${r}`;
+                if (!roomMap[key]) {
+                    roomMap[key] = { grade: g, room: r, total: 0, male: 0, female: 0 };
+                }
             }
         }
     });
@@ -930,9 +1169,9 @@ window.renderTeachersAdvisorsView = function() {
             const r = inf.room;
             const adv = advisorsMap[k] || advisorsMap[`ม.${g}/${r}`] || {};
 
-            const safeT1 = (adv.teacher1 || "").replace(/"/g, '&quot;');
-            const safeT2 = (adv.teacher2 || "").replace(/"/g, '&quot;');
-            const safePhone = (adv.phone || adv.note || "").replace(/"/g, '&quot;');
+            const safeT1 = escapeStudentHtml(adv.teacher1 || "");
+            const safeT2 = escapeStudentHtml(adv.teacher2 || "");
+            const safePhone = escapeStudentHtml(adv.phone || adv.note || "");
 
             h += `
                 <tr style="border-bottom: 1px solid #f1f5f9; transition: background 0.15s ease;" onmouseover="this.style.background='#f8fafc'" onmouseout="this.style.background='white'">
@@ -984,7 +1223,7 @@ window.renderTeachersAdvisorsView = function() {
                         ${adv.teacher1 ? `
                             <div style="font-weight: 700; font-size: 13.5px; color: #1e293b; display: flex; align-items: center; gap: 8px;">
                                 <i class="fa-solid fa-user-tie" style="color: #6366f1; font-size: 12px;"></i>
-                                <span>${adv.teacher1}</span>
+                                <span>${safeT1}</span>
                             </div>
                         ` : `
                             <div style="color: #94a3b8; font-size: 13px; font-style: italic; display: flex; align-items: center; gap: 8px;">
@@ -997,7 +1236,7 @@ window.renderTeachersAdvisorsView = function() {
                         ${adv.teacher2 ? `
                             <div style="font-weight: 700; font-size: 13.5px; color: #1e293b; display: flex; align-items: center; gap: 8px;">
                                 <i class="fa-solid fa-user-tie" style="color: #6366f1; font-size: 12px;"></i>
-                                <span>${adv.teacher2}</span>
+                                <span>${safeT2}</span>
                             </div>
                         ` : `
                             <div style="color: #cbd5e1; font-size: 13px; display: flex; align-items: center; gap: 8px;">
@@ -1010,7 +1249,7 @@ window.renderTeachersAdvisorsView = function() {
                         ${(adv.phone || adv.note) ? `
                             <div style="font-weight: 600; font-size: 13px; color: #1e293b; display: flex; align-items: center; gap: 8px;">
                                 <i class="fa-solid fa-comment-dots" style="color: #10b981; font-size: 12px;"></i>
-                                <span>${adv.phone || adv.note}</span>
+                                <span>${safePhone}</span>
                             </div>
                         ` : `
                             <div style="color: #cbd5e1; font-size: 13px; display: flex; align-items: center; gap: 8px;">
@@ -1073,11 +1312,26 @@ function executePromptAddNewRoomAdvisor() {
             return;
         }
         const key = `${g}/${r}`;
-        const map = getStoredAdvisorsMap();
+        const map = Object.assign({}, getStoredAdvisorsMap(), window.roomAdvisorsMap || {});
+        // เก็บค่าที่กำลังพิมพ์ค้างอยู่ในโหมดแก้ไขไว้ก่อน re-render เพื่อไม่ให้หาย
+        const grid = document.getElementById("teachers-rooms-grid");
+        if (window.isTeachersEditMode && grid) {
+            grid.querySelectorAll("input[id^='adv-t1-']").forEach(in1 => {
+                const p = in1.id.replace("adv-t1-", "").split("-");
+                const rg = p[0], rr = p[1];
+                const in2 = document.getElementById(`adv-t2-${rg}-${rr}`);
+                const inP = document.getElementById(`adv-phone-${rg}-${rr}`);
+                map[`${rg}/${rr}`] = {
+                    teacher1: in1.value.trim(),
+                    teacher2: in2 ? in2.value.trim() : "",
+                    phone: inP ? inP.value.trim() : ""
+                };
+            });
+        }
         if (!map[key]) {
             map[key] = { teacher1: "", teacher2: "", phone: "" };
             window.roomAdvisorsMap = map;
-            localStorage.setItem("sbwk_room_advisors", JSON.stringify(map));
+            try { localStorage.setItem("sbwk_room_advisors", JSON.stringify(map)); } catch (e) {}
             renderTeachersAdvisorsView();
             showToast(`เพิ่มห้อง ม.${g}/${r} เข้าสู่ตารางเรียบร้อยแล้ว`, "success");
         } else {
@@ -1095,6 +1349,12 @@ window.saveAllRoomAdvisors = async function() {
     }
     const container = document.getElementById("teachers-rooms-grid");
     if (!container) return;
+
+    const db = getStudentsSupabase();
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
+    }
 
     setLoader(true);
     const inputs = container.querySelectorAll("input[id^='adv-t1-']");
@@ -1125,32 +1385,28 @@ window.saveAllRoomAdvisors = async function() {
         });
     });
 
-    window.roomAdvisorsMap = newMap;
     try {
-        localStorage.setItem("sbwk_room_advisors", JSON.stringify(newMap));
-    } catch (e) {}
+        const { error } = await db.from('advisors').upsert(upsertRows, { onConflict: 'grade,room' });
+        if (error) throw error;
 
-    // พยายาม sync ลง Supabase
-    const db = getStudentsSupabase();
-    if (db) {
+        window.roomAdvisorsMap = newMap;
         try {
-            await db.from('advisors').upsert(upsertRows, { onConflict: 'grade,room' });
-        } catch (e) {
-            console.warn("saveAllRoomAdvisors Supabase notice:", e);
-        }
-    }
-
-    if (typeof renderStudentsDashboard === "function") {
-        try {
-            renderStudentsDashboard();
+            localStorage.setItem("sbwk_room_advisors", JSON.stringify(newMap));
         } catch (e) {}
+
+        if (typeof renderStudentsDashboard === "function") {
+            try { renderStudentsDashboard(); } catch (e) {}
+        }
+
+        window.isTeachersEditMode = false;
+        renderTeachersAdvisorsView();
+        showToast("บันทึกข้อมูลครูที่ปรึกษาทุกห้องเรียนเรียบร้อยแล้ว 💾✨", "success");
+    } catch (e) {
+        console.error("saveAllRoomAdvisors Supabase error:", e);
+        showToast(`บันทึกข้อมูลครูที่ปรึกษาไม่สำเร็จ: ${e.message || e}`, "error");
+    } finally {
+        setLoader(false);
     }
-
-    window.isTeachersEditMode = false;
-    renderTeachersAdvisorsView();
-
-    setLoader(false);
-    showToast("บันทึกข้อมูลครูที่ปรึกษาทุกห้องเรียนเรียบร้อยแล้ว 💾✨", "success");
 };
 
 // =========================================================================
@@ -1268,7 +1524,14 @@ window.renderStudentsDashboard = function() {
 
     if (document.getElementById("dash-kpi-male")) document.getElementById("dash-kpi-male").innerText = data.totalMale.toLocaleString();
     if (document.getElementById("dash-kpi-female")) document.getElementById("dash-kpi-female").innerText = data.totalFemale.toLocaleString();
-    if (document.getElementById("dash-gender-bar-male")) document.getElementById("dash-gender-bar-male").style.width = `${data.malePct}%`;
+    const genderBarEl = document.getElementById("dash-gender-bar-male");
+    if (genderBarEl) {
+        const hasGenderStudents = (data.totalMale + data.totalFemale) > 0;
+        genderBarEl.style.width = hasGenderStudents ? `${data.malePct}%` : "0%";
+        if (genderBarEl.parentElement) {
+            genderBarEl.parentElement.style.background = hasGenderStudents ? "#fed7aa" : "#e2e8f0";
+        }
+    }
     if (document.getElementById("dash-kpi-male-pct")) document.getElementById("dash-kpi-male-pct").innerText = `ชาย ${data.malePct}%`;
     if (document.getElementById("dash-kpi-female-pct")) document.getElementById("dash-kpi-female-pct").innerText = `หญิง ${data.femalePct}%`;
 
@@ -1323,8 +1586,8 @@ window.renderStudentsDashboard = function() {
                 
                 let teacherDisplay = '<span style="color: #94a3b8; font-style: italic; font-size: 12px;">- ยังไม่ได้ระบุ -</span>';
                 if (adv) {
-                    const t1 = (adv.teacher1 || "").trim();
-                    const t2 = (adv.teacher2 || "").trim();
+                    const t1 = escapeStudentHtml((adv.teacher1 || "").trim());
+                    const t2 = escapeStudentHtml((adv.teacher2 || "").trim());
                     if (t1 && t2) {
                         teacherDisplay = `
                             <div style="display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; line-height: 1.35;">
@@ -1397,10 +1660,11 @@ window.printDashboardA4Report = function() {
     const previewModal = document.getElementById("modal-print-preview");
     if (!printableArea || !previewModal) return;
 
-    const activeTerm = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.semester) ? String(window.GLOBAL_CONFIG.semester).replace(/[^0-9]/g, "") : "1";
-    const activeYear = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.academicYear) ? String(window.GLOBAL_CONFIG.academicYear).replace(/[^0-9]/g, "") : "2569";
-    const term = (document.getElementById("pdf-input-term")?.value || activeTerm).trim();
-    const year = (document.getElementById("pdf-input-year")?.value || activeYear).trim();
+    const cfg = getAppConfig();
+    const activeTerm = (cfg && cfg.semester) ? String(cfg.semester).replace(/[^0-9]/g, "") : "1";
+    const activeYear = (cfg && cfg.academicYear) ? String(cfg.academicYear).replace(/[^0-9]/g, "") : "2569";
+    const term = escapeStudentHtml((document.getElementById("pdf-input-term")?.value || activeTerm).trim());
+    const year = escapeStudentHtml((document.getElementById("pdf-input-year")?.value || activeYear).trim());
 
     let tableRowsHtml = "";
     for (let g = 1; g <= 6; g++) {
@@ -1412,8 +1676,8 @@ window.printDashboardA4Report = function() {
             const adv = getRoomAdvisorInfo(g, r);
             let teacherDisplay = '-';
             if (adv) {
-                const t1 = (adv.teacher1 || "").trim();
-                const t2 = (adv.teacher2 || "").trim();
+                const t1 = escapeStudentHtml((adv.teacher1 || "").trim());
+                const t2 = escapeStudentHtml((adv.teacher2 || "").trim());
                 if (t1 && t2) {
                     teacherDisplay = `1. ${t1}<br>2. ${t2}`;
                 } else if (t1 || t2) {
@@ -1532,7 +1796,10 @@ window.printDashboardA4Report = function() {
         </div>
     `;
 
-    document.getElementById("print-preview-modal-title").innerHTML = `<i class="fa-solid fa-file-pdf" style="color: #ef4444;"></i> พรีวิวรายงานสรุปสถิติจำนวนนักเรียน (A4)`;
+    const previewTitleEl = document.getElementById("print-preview-modal-title");
+    if (previewTitleEl) {
+        previewTitleEl.innerHTML = `<i class="fa-solid fa-file-pdf" style="color: #ef4444;"></i> พรีวิวรายงานสรุปสถิติจำนวนนักเรียน (A4)`;
+    }
     previewModal.style.display = "flex";
 };
 
@@ -1786,11 +2053,15 @@ window.closeStudentInConfirmModal = function() {
     if (modal) modal.style.display = "none";
 };
 
+let _isUpdatingStudentStatus = false;
+
 window.submitStudentInConfirmModal = async function() {
     if (!isAcademicAuthorized()) {
         ensureAcademicAuth(() => window.submitStudentInConfirmModal(), "เปลี่ยนสถานะนักเรียน");
         return;
     }
+    if (_isUpdatingStudentStatus) return;
+
     const sId = document.getElementById("in-confirm-student-id").value;
     const target = (window.studentsRoster || []).find(s => s.studentId === sId);
     if (!target) {
@@ -1798,36 +2069,49 @@ window.submitStudentInConfirmModal = async function() {
         return;
     }
 
-    target.status = "เข้า";
-    target.outReason = "";
-    target.outDate = "";
-    setLocalStatus(sId, "เข้า", "", "");
-
-    // ⭐️ รันเลขที่ในห้องนั้นใหม่ (ดึงกลับมาเป็น 1..N ต่อเนื่อง) และจัดเรียง
-    const updates = resequenceRoomNumbers(target.grade, target.room);
-    window.studentsRoster = sortStudentsRoster(window.studentsRoster);
-
-    renderStudentList();
-    updateSummaryCounters();
-    closeStudentInConfirmModal();
-
     const db = getStudentsSupabase();
-    if (db) {
-        try {
-            for (let u of updates) {
-                await db.from('std').update({
-                    no: u.no,
-                    status: u.status,
-                    out_reason: u.out_reason,
-                    out_date: u.out_date
-                }).eq('student_id', u.student_id);
-            }
-        } catch (e) {
-            console.warn("submitStudentInConfirmModal sync error:", e);
-        }
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
     }
 
-    showToast(`เปลี่ยนสถานะ ${target.fullName}: กำลังศึกษา (เข้า) ได้เลขที่ ${target.no} 🟢 เรียบร้อย`, "success");
+    _isUpdatingStudentStatus = true;
+    setLoader(true);
+
+    const prevSnapshot = {
+        status: target.status,
+        outReason: target.outReason,
+        outDate: target.outDate,
+        no: target.no
+    };
+    const prevRoster = (window.studentsRoster || []).map(s => ({ ...s }));
+
+    try {
+        target.status = "เข้า";
+        target.outReason = "";
+        target.outDate = "";
+
+        const updates = resequenceRoomNumbers(target.grade, target.room);
+        await commitRoomResequenceToDb(db, updates);
+
+        window.studentsRoster = sortStudentsRoster(window.studentsRoster);
+        setLocalStatus(sId, "เข้า", "", "");
+
+        renderStudentList();
+        updateSummaryCounters();
+        closeStudentInConfirmModal();
+        showToast(`เปลี่ยนสถานะ ${target.fullName}: กำลังศึกษา (เข้า) ได้เลขที่ ${target.no} 🟢 เรียบร้อย`, "success");
+    } catch (e) {
+        console.error("submitStudentInConfirmModal sync error:", e);
+        window.studentsRoster = prevRoster;
+        Object.assign(target, prevSnapshot);
+        renderStudentList();
+        updateSummaryCounters();
+        showToast(`บันทึกสถานะไม่สำเร็จ: ${e.message || e}`, "error");
+    } finally {
+        _isUpdatingStudentStatus = false;
+        setLoader(false);
+    }
 };
 
 // =========================================================================
@@ -1838,7 +2122,7 @@ window.openStudentOutModal = function(student) {
     if (!modal) return;
 
     document.getElementById("out-modal-student-id").value = student.studentId;
-    const isMale = (student.fullName || "").includes("ด.ช.") || (student.fullName || "").includes("นาย") || student.gender === "1";
+    const isMale = resolveStudentGender(student) === "1";
     document.getElementById("out-modal-student-avatar").innerText = isMale ? "👦" : "👧";
     document.getElementById("out-modal-student-name").innerText = student.fullName;
     document.getElementById("out-modal-student-sub").innerText = `รหัส นร.: ${student.studentId} | ชั้น: ${student.grade}/${student.room} | เลขที่: ${student.no || '-'}`;
@@ -1910,6 +2194,8 @@ window.submitStudentOutModal = async function() {
         ensureAcademicAuth(() => window.submitStudentOutModal(), "เปลี่ยนสถานะนักเรียน");
         return;
     }
+    if (_isUpdatingStudentStatus) return;
+
     const sId = document.getElementById("out-modal-student-id").value;
     const target = (window.studentsRoster || []).find(s => s.studentId === sId);
     if (!target) {
@@ -1917,41 +2203,53 @@ window.submitStudentOutModal = async function() {
         return;
     }
 
+    const db = getStudentsSupabase();
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
+    }
+
     const reason = (document.getElementById("out-modal-reason-input").value || "").trim() || "ย้าย รร";
     const date = document.getElementById("out-modal-date-input").value || getTodayIsoDate();
 
-    target.status = "ออก";
-    target.outReason = reason;
-    target.outDate = date;
-    target.no = 99; // ⭐️ ตั้งเลขที่ 99 ทันที
-    setLocalStatus(sId, "ออก", reason, date);
+    _isUpdatingStudentStatus = true;
+    setLoader(true);
 
-    // ⭐️ รันเลขที่ในห้องนั้นใหม่ (คนเข้าได้ 1..N ต่อเนื่อง คนออกได้ 99 ไปอยู่ท้าย)
-    const updates = resequenceRoomNumbers(target.grade, target.room);
-    window.studentsRoster = sortStudentsRoster(window.studentsRoster);
+    const prevSnapshot = {
+        status: target.status,
+        outReason: target.outReason,
+        outDate: target.outDate,
+        no: target.no
+    };
+    const prevRoster = (window.studentsRoster || []).map(s => ({ ...s }));
 
-    renderStudentList();
-    updateSummaryCounters();
-    closeStudentOutModal();
+    try {
+        target.status = "ออก";
+        target.outReason = reason;
+        target.outDate = date;
+        target.no = 99;
 
-    const db = getStudentsSupabase();
-    if (db) {
-        try {
-            for (let u of updates) {
-                await db.from('std').update({
-                    no: u.no,
-                    status: u.status,
-                    out_reason: u.out_reason,
-                    out_date: u.out_date
-                }).eq('student_id', u.student_id);
-            }
-        } catch (e) {
-            console.warn("submitStudentOutModal sync error:", e);
-        }
+        const updates = resequenceRoomNumbers(target.grade, target.room);
+        await commitRoomResequenceToDb(db, updates);
+
+        window.studentsRoster = sortStudentsRoster(window.studentsRoster);
+        setLocalStatus(sId, "ออก", reason, date);
+
+        renderStudentList();
+        updateSummaryCounters();
+        closeStudentOutModal();
+        showToast(`เปลี่ยนสถานะ ${target.fullName} เป็นออก (เลขที่ 99 ย้ายไปอยู่ท้ายห้อง) เรียบร้อย 🔴`, "info");
+    } catch (e) {
+        console.error("submitStudentOutModal sync error:", e);
+        window.studentsRoster = prevRoster;
+        Object.assign(target, prevSnapshot);
+        renderStudentList();
+        updateSummaryCounters();
+        showToast(`บันทึกสถานะไม่สำเร็จ: ${e.message || e}`, "error");
+    } finally {
+        _isUpdatingStudentStatus = false;
+        setLoader(false);
     }
-
-    const thaiDate = formatThaiDateDisplay(date);
-    showToast(`เปลี่ยนสถานะ ${target.fullName} เป็นออก (เลขที่ 99 ย้ายไปอยู่ท้ายห้อง) เรียบร้อย 🔴`, "info");
 };
 
 window.toggleStudentModalOutFields = function(statusVal) {
@@ -2030,12 +2328,14 @@ function populateClassRoomDropdown() {
 
     sel.innerHTML = html;
 
-    // ตรวจสอบและตั้งค่าเดิมกลับคืน
+    // ตรวจสอบและตั้งค่าเดิมกลับคืน (รีเซ็ต state ตัวกรองให้ตรงกันด้วยหากห้องเดิมไม่มีแล้ว)
     const optionExists = Array.from(sel.options).some(opt => opt.value === currentVal);
     if (optionExists) {
         sel.value = currentVal;
     } else {
         sel.value = "ALL";
+        window.activeGradeFilter = "ALL";
+        window.activeRoomFilter = "ALL";
     }
 }
 
@@ -2054,7 +2354,7 @@ window.autoDetectGenderFromName = function(name) {
         clean.startsWith("น.ส.") ||
         clean.startsWith("น.ส ") ||
         clean.startsWith("นางสาว") ||
-        clean.startsWith("นาง ")
+        clean.startsWith("นาง")
     ) {
         return "2";
     }
@@ -2132,7 +2432,7 @@ window.hasUnsavedSheetChanges = function() {
 };
 
 // คำนวณเลขที่ถัดไปตามห้องและระดับชั้นจริง (ไม่ใช้จำนวนรวมทั้งโรงเรียน และข้ามคนออก/เลขที่ 99)
-window.getNextClassStudentNumber = function(targetGrade, targetRoom) {
+window.getNextClassStudentNumber = function(targetGrade, targetRoom, excludeTr = null) {
     const cleanG = String(targetGrade || "").replace(/[^0-9]/g, "");
     const cleanR = String(targetRoom || "").replace(/[^0-9]/g, "");
 
@@ -2152,6 +2452,7 @@ window.getNextClassStudentNumber = function(targetGrade, targetRoom) {
 
     const newRows = document.querySelectorAll("#students-table tbody tr[data-is-new='true']");
     newRows.forEach(tr => {
+        if (excludeTr && tr === excludeTr) return;
         const gSel = tr.querySelector("[data-field='grade']");
         const rInput = tr.querySelector("[data-field='room']");
         const stSel = tr.querySelector("[data-field='status']");
@@ -2177,29 +2478,38 @@ window.handleSheetClassChange = function(el) {
     const noBadge = tr.querySelector("[data-role='new-badge']");
 
     if (gradeInput && roomInput) {
-        const nextNo = window.getNextClassStudentNumber(gradeInput.value, roomInput.value);
+        const stSel = tr.querySelector("[data-field='status']");
+        const isOut = !!(stSel && stSel.value === "ออก");
+        const nextNo = isOut ? 99 : window.getNextClassStudentNumber(gradeInput.value, roomInput.value, tr);
         if (noInput) noInput.value = nextNo;
         if (noBadge) {
-            noBadge.innerHTML = `<i class="fa-solid fa-plus"></i> แถวใหม่ (${nextNo})`;
-            noBadge.title = `เลขที่คาดหมายในห้อง: ${nextNo} (ม.${gradeInput.value}/${roomInput.value})`;
+            noBadge.innerHTML = isOut
+                ? `<i class="fa-solid fa-plus"></i> แถวใหม่ (ออก / 99)`
+                : `<i class="fa-solid fa-plus"></i> แถวใหม่ (${nextNo})`;
+            noBadge.title = isOut
+                ? `สถานะออก (เลขที่ 99)`
+                : `เลขที่คาดหมายในห้อง: ${nextNo} (ม.${gradeInput.value}/${roomInput.value})`;
         }
     }
 };
 
-// จัดการเมื่อพิมพ์ในช่องค้นหา เพื่อป้องกันข้อมูลใน Sheet Mode หลุดหาย
+window._lastStudentSearchValue = "";
+
+// จัดการเมื่อพิมพ์ในช่องค้นหา เพื่อป้องกันข้อมูลใน Sheet Mode / Inline Edit หลุดหาย
 window.handleStudentSearchInput = function(input) {
-    if (window.isSheetEditMode && window.hasUnsavedSheetChanges()) {
+    if (window.hasUnsavedSheetChanges()) {
         const confirmDiscard = confirm("คุณมีข้อมูลที่กำลังแก้ไขหรือยังไม่ได้บันทึกในตาราง\nหากพิมพ์ค้นหา ข้อมูลที่กำลังแก้ไขจะสูญหาย\n\nต้องการละทิ้งการแก้ไขและค้นหาหรือไม่?");
         if (!confirmDiscard) {
-            input.value = "";
+            input.value = window._lastStudentSearchValue || "";
             return;
         }
     }
+    window._lastStudentSearchValue = input.value;
     window.renderStudentList();
 };
 
 window.onClassRoomFilterChange = function(val) {
-    if (window.isSheetEditMode && window.hasUnsavedSheetChanges()) {
+    if (window.hasUnsavedSheetChanges()) {
         const confirmDiscard = confirm("คุณมีข้อมูลที่กำลังแก้ไขหรือยังไม่ได้บันทึกในตาราง\nหากเปลี่ยนชั้น/ห้อง ข้อมูลที่กำลังแก้ไขจะสูญหาย\n\nต้องการเปลี่ยนชั้น/ห้องและยกเลิกการแก้ไขหรือไม่?");
         if (!confirmDiscard) {
             const sel = document.getElementById("class-room-select");
@@ -2230,7 +2540,7 @@ window.onClassRoomFilterChange = function(val) {
 };
 
 window.setStatusFilter = function(status, btn) {
-    if (window.isSheetEditMode && window.hasUnsavedSheetChanges()) {
+    if (window.hasUnsavedSheetChanges()) {
         const confirmDiscard = confirm("คุณมีข้อมูลที่กำลังแก้ไขหรือยังไม่ได้บันทึกในตาราง\nหากเปลี่ยนตัวกรอง ข้อมูลที่กำลังแก้ไขจะสูญหาย\n\nต้องการเปลี่ยนตัวกรองและยกเลิกการแก้ไขหรือไม่?");
         if (!confirmDiscard) return;
     }
@@ -2259,17 +2569,11 @@ function executeToggleSheetEditMode() {
         if (!confirmDiscard) return;
     }
     window.isSheetEditMode = !window.isSheetEditMode;
-
-    const normAct = document.getElementById("normal-mode-actions");
-    const sheetAct = document.getElementById("sheet-mode-actions");
+    syncRosterActionBarDisplay(window.isSheetEditMode);
 
     if (window.isSheetEditMode) {
-        if (normAct) normAct.style.display = "none";
-        if (sheetAct) sheetAct.style.display = "flex";
         showToast("เปิดโหมดแก้ไขตาราง (Sheet Mode) แก้ไขเซลล์ได้ทันที 📝", "info");
     } else {
-        if (normAct) normAct.style.display = "flex";
-        if (sheetAct) sheetAct.style.display = "none";
         showToast("ออกจากโหมดแก้ไขตารางแล้ว", "info");
     }
 
@@ -2342,6 +2646,9 @@ window.renderStudentList = function() {
                                         <button type="button" class="btn-table-header-add-row" onclick="addNewSheetRow()" title="แทรกแถวใหม่">
                                             <i class="fa-solid fa-plus"></i> แทรกแถว
                                         </button>
+                                        <button type="button" class="btn-table-header-upload" onclick="autoSortAndRenumberStudents()" title="จัดเรียงเลขที่ในตารางตามเพศและรหัสนักเรียน">
+                                            <i class="fa-solid fa-arrow-down-1-9"></i> เรียงเลขที่
+                                        </button>
                                         <button type="button" class="btn-table-header-cancel" onclick="toggleSheetEditMode()" title="ออกจากโหมดแก้ไข">
                                             <i class="fa-solid fa-xmark"></i> ออก
                                         </button>
@@ -2377,23 +2684,27 @@ window.renderStudentList = function() {
 
     filtered.forEach((s, idx) => {
         const isOut = (s.status === "ออก");
-        const isMale = (s.fullName || "").includes("ด.ช.") || (s.fullName || "").includes("นาย") || s.gender === "1";
+        const genderVal = resolveStudentGender(s);
+        const isMale = (genderVal === "1");
         const avatarEmoji = isMale ? "👦" : "👧";
 
         const rawGrade = String(s.grade || "").trim();
         const cleanGrade = rawGrade.replace(/[^0-9]/g, "") || "1";
-        const displayGrade = rawGrade.startsWith("ม.") ? rawGrade : `ม.${cleanGrade}`;
-        const genderVal = s.gender || (isMale ? "1" : "2");
+        const displayGrade = escapeStudentHtml(rawGrade.startsWith("ม.") ? rawGrade : `ม.${cleanGrade}`);
+        const safeId = escapeStudentHtml(s.studentId);
+        const safeName = escapeStudentHtml(s.fullName);
+        const safeRoom = escapeStudentHtml(s.room || "1");
+        const safeRemark = escapeStudentHtml(getStudentOutRemark(s));
 
         if (!window.isSheetEditMode) {
             // ==========================================
             // 1. โหมดแสดงผลปกติ (View Mode)
             // ==========================================
             html += `
-                <tr id="std-row-${s.studentId}" class="${isOut ? 'is-out' : ''}" data-student-id="${s.studentId}">
+                <tr id="std-row-${safeId}" class="${isOut ? 'is-out' : ''}" data-student-id="${safeId}">
                     <!-- 1. ปุ่มสถานะ เข้า / ออก หน้าสุด -->
                     <td style="text-align: center;">
-                        <button type="button" id="status-btn-${s.studentId}" class="btn-status-toggle ${isOut ? 'status-out' : 'status-in'}" onclick="toggleStudentStatus('${s.studentId}')" title="คลิกสลับสถานะ เข้า / ออก">
+                        <button type="button" id="status-btn-${safeId}" data-student-id="${safeId}" class="btn-status-toggle ${isOut ? 'status-out' : 'status-in'}" onclick="toggleStudentStatus(this.dataset.studentId)" title="คลิกสลับสถานะ เข้า / ออก">
                             ${isOut ? `<i class="fa-solid fa-circle-xmark"></i> ออก` : `<i class="fa-solid fa-circle-check"></i> เข้า`}
                         </button>
                     </td>
@@ -2405,12 +2716,12 @@ window.renderStudentList = function() {
 
                     <!-- 3. รหัสนักเรียน -->
                     <td style="text-align: center; font-family: monospace; font-weight: 700; color: #4338ca;">
-                        ${s.studentId}
+                        ${safeId}
                     </td>
 
                     <!-- 4. ชื่อ - นามสกุล -->
                     <td style="font-weight: 600; color: #1e293b;">
-                        <span style="font-size: 13px; margin-right: 4px;">${avatarEmoji}</span> <span>${s.fullName}</span>${isOut ? ` <span class="student-out-badge" title="จำหน่าย / ย้ายออก (${getStudentOutRemark(s)})">(${getStudentOutRemark(s)})</span>` : ''}
+                        <span style="font-size: 13px; margin-right: 4px;">${avatarEmoji}</span> <span>${safeName}</span>${isOut ? ` <span class="student-out-badge" title="จำหน่าย / ย้ายออก (${safeRemark})">(${safeRemark})</span>` : ''}
                     </td>
 
                     <!-- 5. ระดับชั้น -->
@@ -2422,7 +2733,7 @@ window.renderStudentList = function() {
 
                     <!-- 6. ห้อง -->
                     <td style="text-align: center; font-weight: 600; color: #475569;">
-                        ห้อง ${s.room}
+                        ห้อง ${safeRoom}
                     </td>
 
                     <!-- 7. เพศ -->
@@ -2433,10 +2744,10 @@ window.renderStudentList = function() {
                     <!-- 8. จัดการ: ปุ่มแก้ไขรายคน และปุ่มลบ -->
                     <td style="text-align: center;">
                         <div style="display: inline-flex; align-items: center; gap: 4px;">
-                            <button type="button" class="action-icon-btn" onclick="startInlineEditRow('${s.studentId}')" title="แก้ไขข้อมูลในแถวนี้">
+                            <button type="button" class="action-icon-btn" data-student-id="${safeId}" onclick="startInlineEditRow(this.dataset.studentId)" title="แก้ไขข้อมูลในแถวนี้">
                                 <i class="fa-solid fa-pen-to-square"></i>
                             </button>
-                            <button type="button" class="action-icon-btn btn-delete" onclick="confirmDeleteStudent('${s.studentId}', '${s.fullName}')" title="ลบออกจากระบบ">
+                            <button type="button" class="action-icon-btn btn-delete" data-student-id="${safeId}" data-student-name="${safeName}" onclick="confirmDeleteStudent(this.dataset.studentId, this.dataset.studentName)" title="ลบออกจากระบบ">
                                 <i class="fa-solid fa-trash-can"></i>
                             </button>
                         </div>
@@ -2448,7 +2759,7 @@ window.renderStudentList = function() {
             // 2. โหมดแก้ไขตารางเลียนแบบ Sheet (Sheet Mode)
             // ==========================================
             html += `
-                <tr id="std-row-${s.studentId}" class="${isOut ? 'is-out' : ''}" data-student-id="${s.studentId}">
+                <tr id="std-row-${safeId}" class="${isOut ? 'is-out' : ''}" data-student-id="${safeId}">
                     <!-- 1. สถานะ (เข้า/ออก) ดรอปดาวน์ -->
                     <td style="text-align: center;">
                         <select class="sheet-select" data-field="status" style="width: 78px; font-weight: 700; ${isOut ? 'color: #dc2626;' : 'color: #166534;'}" onchange="this.style.color = (this.value === 'ออก' ? '#dc2626' : '#166534');">
@@ -2465,12 +2776,12 @@ window.renderStudentList = function() {
 
                     <!-- 3. รหัสนักเรียน (PK) -->
                     <td style="text-align: center;">
-                        <input type="text" class="sheet-input sheet-input-id" style="width: 95px; text-align: center;" value="${s.studentId}" data-field="studentId" readonly title="รหัสนักเรียนเป็น Primary Key หากต้องการเปลี่ยนให้ลบแล้วเพิ่มใหม่">
+                        <input type="text" class="sheet-input sheet-input-id" style="width: 95px; text-align: center;" value="${safeId}" data-field="studentId" readonly title="รหัสนักเรียนเป็น Primary Key หากต้องการเปลี่ยนให้ลบแล้วเพิ่มใหม่">
                     </td>
 
                     <!-- 4. ชื่อ - นามสกุล -->
                     <td>
-                        <input type="text" class="sheet-input" style="min-width: 180px; font-weight: 600;" value="${s.fullName}" data-field="fullName" placeholder="คำนำหน้าและชื่อ-นามสกุล" oninput="handleSheetNameInput(this)">
+                        <input type="text" class="sheet-input" style="min-width: 180px; font-weight: 600;" value="${safeName}" data-field="fullName" placeholder="คำนำหน้าและชื่อ-นามสกุล" oninput="handleSheetNameInput(this)">
                     </td>
 
                     <!-- 5. ระดับชั้น -->
@@ -2487,7 +2798,7 @@ window.renderStudentList = function() {
 
                     <!-- 6. ห้อง -->
                     <td style="text-align: center;">
-                        <input type="number" class="sheet-input" style="width: 60px; text-align: center;" value="${s.room || '1'}" data-field="room" min="1" max="15">
+                        <input type="number" class="sheet-input" style="width: 60px; text-align: center;" value="${safeRoom}" data-field="room" min="1" max="15">
                     </td>
 
                     <!-- 7. เพศ -->
@@ -2500,7 +2811,7 @@ window.renderStudentList = function() {
 
                     <!-- 8. จัดการ: ลบแถว -->
                     <td style="text-align: center;">
-                        <button type="button" class="action-icon-btn btn-delete" onclick="removeSheetRow(this, '${s.studentId}')" title="ลบแถวนี้">
+                        <button type="button" class="action-icon-btn btn-delete" data-student-id="${safeId}" onclick="removeSheetRow(this, this.dataset.studentId)" title="ลบแถวนี้">
                             <i class="fa-solid fa-trash-can"></i>
                         </button>
                     </td>
@@ -2562,7 +2873,7 @@ function executeAddNewSheetRow() {
     tr.innerHTML = `
         <!-- 1. สถานะ -->
         <td style="text-align: center;">
-            <select class="sheet-select" data-field="status" style="width: 78px; font-weight: 700; color: #166534;">
+            <select class="sheet-select" data-field="status" style="width: 78px; font-weight: 700; color: #166534;" onchange="this.style.color = (this.value === 'ออก' ? '#dc2626' : '#166534'); handleSheetClassChange(this);">
                 <option value="เข้า" selected>🟢 เข้า</option>
                 <option value="ออก">🔴 ออก</option>
             </select>
@@ -2578,7 +2889,7 @@ function executeAddNewSheetRow() {
 
         <!-- 3. รหัสนักเรียน (กรอกได้เพราะเป็นแถวใหม่) -->
         <td style="text-align: center;">
-            <input type="text" class="sheet-input sheet-input-id" style="width: 95px; text-align: center; border-color: #f59e0b; background: #ffffff; font-weight: 700;" placeholder="รหัส นร.*" value="" data-field="studentId">
+            <input type="text" inputmode="numeric" class="sheet-input sheet-input-id" style="width: 95px; text-align: center; border-color: #f59e0b; background: #ffffff; font-weight: 700;" placeholder="เช่น 01234*" value="" data-field="studentId" onblur="autoFormatStudentIdInput(this)">
         </td>
 
         <!-- 4. ชื่อ - นามสกุล (ตรวจจับเพศให้อัตโนมัติเมื่อพิมพ์คำนำหน้า) -->
@@ -2688,7 +2999,10 @@ function executeRemoveSheetRow(btn, studentId) {
 
     const target = (window.studentsRoster || []).find(s => s.studentId === String(studentId));
     const name = target ? target.fullName : studentId;
-    if (confirm(`คุณแน่ใจหรือไม่ว่าต้องการลบ "${name}" ออกจากระบบ?`)) {
+    const warnUnsaved = window.hasUnsavedSheetChanges()
+        ? `\n\n⚠️ คำเตือน: คุณมีข้อมูลที่ยังไม่บันทึกในโหมดแก้ไข การลบคนนี้จะรีโหลดตารางและล้างข้อมูลที่ยังไม่บันทึกออก`
+        : "";
+    if (confirm(`คุณแน่ใจหรือไม่ว่าต้องการลบ "${name}" ออกจากระบบ?${warnUnsaved}`)) {
         deleteStudent(studentId);
     }
 }
@@ -2710,11 +3024,39 @@ window.saveAllSheetChanges = async function() {
         return;
     }
 
+    const db = getStudentsSupabase();
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
+    }
+
     const payloadRows = [];
     const statusMapUpdates = {};
     const seenIds = new Set();
     const batchClassCounters = {};
+    const affectedRooms = new Set();
     let hasValidationError = false;
+
+    const getBatchNextClassNo = (cleanG, cleanR) => {
+        const classKey = `${cleanG}_${cleanR}`;
+        if (!batchClassCounters[classKey]) {
+            let maxNoInClass = 0;
+            let countInClass = 0;
+            (window.studentsRoster || []).forEach(s => {
+                const sg = String(s.grade || "").replace(/[^0-9]/g, "");
+                const sr = String(s.room || "").replace(/[^0-9]/g, "");
+                if (sg === cleanG && sr === cleanR) {
+                    const n = parseInt(s.no, 10);
+                    if (s.status === "ออก" || (!isNaN(n) && n >= 99)) return;
+                    countInClass++;
+                    if (!isNaN(n) && n > maxNoInClass) maxNoInClass = n;
+                }
+            });
+            batchClassCounters[classKey] = Math.max(maxNoInClass, countInClass);
+        }
+        batchClassCounters[classKey]++;
+        return batchClassCounters[classKey];
+    };
 
     rows.forEach(tr => {
         if (hasValidationError) return;
@@ -2727,11 +3069,17 @@ window.saveAllSheetChanges = async function() {
         const genderInput = tr.querySelector("[data-field='gender']");
         const statusInput = tr.querySelector("[data-field='status']");
 
-        const studentId = idInput ? idInput.value.trim() : "";
+        let studentId = idInput ? idInput.value.trim() : "";
+        if (tr.getAttribute("data-is-new") === "true" && studentId) {
+            studentId = normalizeStudentId5(studentId);
+            if (idInput && idInput.value !== studentId) idInput.value = studentId;
+        }
         const fullName = nameInput ? nameInput.value.trim() : "";
         const rawG = gradeInput ? gradeInput.value.trim() : "1";
-        const grade = rawG.startsWith("ม.") ? rawG : `ม.${rawG.replace(/[^0-9]/g, "") || "1"}`;
-        const room = roomInput ? roomInput.value.trim() : "1";
+        const cleanG = rawG.replace(/[^0-9]/g, "") || "1";
+        const grade = rawG.startsWith("ม.") ? rawG : `ม.${cleanG}`;
+        const rawRoom = roomInput ? roomInput.value.replace(/[^0-9]/g, "").trim() : "1";
+        const roomNum = parseInt(rawRoom, 10);
         const no = noInput ? parseInt(noInput.value, 10) || 1 : 1;
         const gender = genderInput ? genderInput.value.trim() : "1";
         const status = statusInput ? statusInput.value.trim() : "เข้า";
@@ -2750,6 +3098,14 @@ window.saveAllSheetChanges = async function() {
             return;
         }
 
+        if (!rawRoom || isNaN(roomNum) || roomNum < 1) {
+            showToast(`รหัส ${studentId}: กรุณาระบุเลขห้องที่ถูกต้อง (ตั้งแต่ 1 ขึ้นไป)`, "error");
+            if (roomInput) roomInput.focus();
+            hasValidationError = true;
+            return;
+        }
+        const room = String(roomNum);
+
         if (seenIds.has(studentId)) {
             showToast(`รหัสนักเรียนซ้ำในตารางที่กรอก: ${studentId}`, "error");
             if (idInput) idInput.focus();
@@ -2758,10 +3114,9 @@ window.saveAllSheetChanges = async function() {
         }
         seenIds.add(studentId);
 
-        // ตรวจสอบความซ้ำซ้อนกับฐานข้อมูลนักเรียนทั้งโรงเรียน หากเป็นแถวที่เพิ่มเข้ามาใหม่
         const isNewRow = (tr.getAttribute("data-is-new") === "true");
         if (isNewRow) {
-            const alreadyExists = (window.studentsRoster || []).find(it => String(it.studentId).trim() === studentId);
+            const alreadyExists = (window.studentsRoster || []).find(it => normalizeStudentId5(String(it.studentId).trim()) === studentId);
             if (alreadyExists) {
                 showToast(`รหัสนักเรียน ${studentId} มีอยู่แล้วในระบบ! (${alreadyExists.grade}/${alreadyExists.room} "${alreadyExists.fullName}") กรุณาตรวจสอบรหัสใหม่เพื่อป้องกันการบันทึกทับข้อมูล`, "error");
                 if (idInput) {
@@ -2773,40 +3128,26 @@ window.saveAllSheetChanges = async function() {
             }
         }
 
-        // คำนวณเลขที่: หากเป็นแถวใหม่ ให้รันตามลำดับจริงในห้องนั้นเพื่อป้องกันเลขกระโดด
+        // คำนวณเลขที่: แถวใหม่ หรือคนที่เปลี่ยนจาก "ออก" -> "เข้า" จะได้รับเลขที่เรียงต่อเนื่องไม่ซ้ำกัน
         let finalNo = no;
-        if (isNewRow) {
-            const cleanG = grade.replace(/[^0-9]/g, "") || "1";
-            const cleanR = String(room).replace(/[^0-9]/g, "") || "1";
-            const classKey = `${cleanG}_${cleanR}`;
-            if (!batchClassCounters[classKey]) {
-                let maxNoInClass = 0;
-                let countInClass = 0;
-                (window.studentsRoster || []).forEach(s => {
-                    const sg = String(s.grade || "").replace(/[^0-9]/g, "");
-                    const sr = String(s.room || "").replace(/[^0-9]/g, "");
-                    if (sg === cleanG && sr === cleanR) {
-                        const n = parseInt(s.no, 10);
-                        // ⭐️ ข้ามคนที่สถานะ "ออก" หรือเลขที่ >= 99 ไม่นำมาคิดเลขที่ถัดไป
-                        if (s.status === "ออก" || (!isNaN(n) && n >= 99)) return;
-                        countInClass++;
-                        if (!isNaN(n) && n > maxNoInClass) maxNoInClass = n;
-                    }
-                });
-                batchClassCounters[classKey] = Math.max(maxNoInClass, countInClass);
-            }
-            batchClassCounters[classKey]++;
-            finalNo = batchClassCounters[classKey];
-        }
-
         if (status === "ออก") {
             finalNo = 99;
-        } else if (finalNo >= 99) {
-            // ⭐️ หากสถานะเป็น "เข้า" แต่เลขที่ยังค้าง 99 ให้หาเลขที่ถัดไปของห้องให้อัตโนมัติ
-            finalNo = window.getNextClassStudentNumber(grade, room);
+        } else if (isNewRow || finalNo >= 99) {
+            finalNo = getBatchNextClassNo(cleanG, room);
         }
 
         const existingStd = (window.studentsRoster || []).find(it => it.studentId === studentId);
+        if (existingStd) {
+            const oldG = String(existingStd.grade || "").replace(/[^0-9]/g, "");
+            const oldR = String(existingStd.room || "").replace(/[^0-9]/g, "");
+            if (oldG !== cleanG || oldR !== room || existingStd.status !== status || existingStd.gender !== gender) {
+                if (oldG && oldR) affectedRooms.add(`${oldG}_${oldR}`);
+                affectedRooms.add(`${cleanG}_${room}`);
+            }
+        } else {
+            affectedRooms.add(`${cleanG}_${room}`);
+        }
+
         const currentReason = status === "ออก" ? (existingStd?.outReason || "ย้าย รร") : null;
         const currentDate = status === "ออก" ? (existingStd?.outDate || getTodayIsoDate()) : null;
 
@@ -2832,42 +3173,77 @@ window.saveAllSheetChanges = async function() {
     if (hasValidationError) return;
 
     setLoader(true);
-    const db = getStudentsSupabase();
 
     try {
-        if (db) {
-            // บันทึกทั้งหมดยกชุดลงตาราง std ใน Supabase
-            const { error } = await db.from('std').upsert(payloadRows, { onConflict: 'student_id' });
-            if (error) {
-                console.warn("Supabase upsert with out columns error/notice:", error.message);
-                // Fallback โดยตัด out columns ออกถ้ายังไม่ได้สร้าง
-                const fallbackRows = payloadRows.map(r => ({
-                    student_id: r.student_id,
-                    full_name: r.full_name,
-                    grade: r.grade,
-                    room: r.room,
-                    no: r.no,
-                    gender: r.gender
-                }));
-                const { error: err2 } = await db.from('std').upsert(fallbackRows, { onConflict: 'student_id' });
-                if (err2) throw err2;
+        // ตรวจสอบซ้ำกับ DB จริงสำหรับแถวใหม่ เผื่อมีผู้ใช้อื่นเพิ่มไว้ก่อนหรือมีเกิน 1,000 แถว
+        const newIdCheckSet = new Set();
+        rows.forEach(tr => {
+            if (tr.getAttribute("data-is-new") === "true") {
+                const v = normalizeStudentId5(tr.querySelector("[data-field='studentId']")?.value);
+                getStudentIdCheckVariants(v).forEach(variant => newIdCheckSet.add(variant));
+            }
+        });
+        const newIdsToCheck = Array.from(newIdCheckSet);
+        if (newIdsToCheck.length > 0) {
+            const { data: dupDb, error: dupErr } = await db.from('std').select('student_id, full_name').in('student_id', newIdsToCheck).limit(5);
+            if (!dupErr && dupDb && dupDb.length > 0) {
+                showToast(`พบรหัสนักเรียนซ้ำในฐานข้อมูล: ${dupDb[0].student_id} (${dupDb[0].full_name})`, "error");
+                setLoader(false);
+                return;
             }
         }
 
-        // อัปเดตแคชสถานะ
+        await commitRoomResequenceToDb(db, payloadRows);
+
+        // อัปเดตแคชสถานะและเลขที่ในห้องที่เกี่ยวข้องให้ตรงฐานข้อมูล 100%
         Object.keys(statusMapUpdates).forEach(sId => {
             const inf = statusMapUpdates[sId];
             setLocalStatus(sId, inf.status, inf.outReason, inf.outDate);
         });
 
+        // รันเลขที่ห้องที่เปลี่ยนในหน่วยความจำและซิงค์กลับ DB
+        payloadRows.forEach(p => {
+            const found = (window.studentsRoster || []).find(it => it.studentId === p.student_id);
+            if (found) {
+                found.fullName = p.full_name;
+                found.grade = p.grade;
+                found.room = p.room;
+                found.no = p.no;
+                found.gender = p.gender;
+                found.status = p.status;
+                found.outReason = p.out_reason || "";
+                found.outDate = p.out_date || "";
+            } else {
+                window.studentsRoster.push({
+                    studentId: p.student_id,
+                    fullName: p.full_name,
+                    grade: p.grade,
+                    room: p.room,
+                    no: p.no,
+                    gender: p.gender,
+                    status: p.status,
+                    outReason: p.out_reason || "",
+                    outDate: p.out_date || ""
+                });
+            }
+        });
+
+        if (affectedRooms.size > 0) {
+            const reseqAll = [];
+            affectedRooms.forEach(rk => {
+                const [rg, rr] = rk.split("_");
+                reseqAll.push(...resequenceRoomNumbers(rg, rr));
+            });
+            if (reseqAll.length > 0) {
+                await commitRoomResequenceToDb(db, reseqAll);
+            }
+        }
+
         showToast(`บันทึกข้อมูลตารางทั้งหมด ${payloadRows.length} รายการ เรียบร้อย ⚡`, "success");
         
         // ปิดโหมดแก้ไขตารางและโหลดข้อมูลใหม่
         window.isSheetEditMode = false;
-        const normAct = document.getElementById("normal-mode-actions");
-        const sheetAct = document.getElementById("sheet-mode-actions");
-        if (normAct) normAct.style.display = "flex";
-        if (sheetAct) sheetAct.style.display = "none";
+        syncRosterActionBarDisplay(false);
 
         await loadStudents();
     } catch (err) {
@@ -2888,7 +3264,7 @@ window.autoSortAndRenumberStudents = async function() {
 };
 
 async function executeAutoSortAndRenumberStudents() {
-    if (window.isSheetEditMode && window.hasUnsavedSheetChanges()) {
+    if (window.hasUnsavedSheetChanges()) {
         const confirmDiscard = confirm("คุณมีข้อมูลที่กำลังแก้ไขหรือยังไม่ได้บันทึกในตาราง\nหากจัดเรียงเลขที่ใหม่ ข้อมูลที่ยังไม่ได้บันทึกจะสูญหาย\n\nต้องการจัดเรียงใหม่และยกเลิกการแก้ไขหรือไม่?");
         if (!confirmDiscard) return;
     }
@@ -2898,8 +3274,22 @@ async function executeAutoSortAndRenumberStudents() {
         return;
     }
 
-    // 1. จัดเรียงตามเกณฑ์: ชั้น -> ห้อง -> สถานะ (เข้าก่อน ออกทีหลัง) -> เพศ -> เลขประจำตัวนักเรียน
-    const sorted = sortStudentsRoster(window.studentsRoster);
+    const doSave = confirm(
+        `ต้องการจัดเรียงลำดับและรันเลขที่ในแต่ละห้องใหม่ทั้งหมดตามเกณฑ์หรือไม่?\n\n` +
+        `• นร. กำลังศึกษา: รันเลขที่ 1..N ต่อเนื่อง (เพศชายขึ้นก่อน ➡️ ตามด้วยเพศหญิง)\n` +
+        `• นร. ย้ายออก/จำหน่าย: กำหนดเป็นเลขที่ 99 ย้ายไปอยู่ท้ายห้องเสมอ\n\n` +
+        `ระบบจะบันทึกเลขที่ใหม่ลงฐานข้อมูล Supabase ทันที`
+    );
+    if (!doSave) return;
+
+    const db = getStudentsSupabase();
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
+    }
+
+    // 1. คำนวณบนข้อมูลสำเนาเพื่อป้องกันข้อมูลเดิมเสียหายหากบันทึกล้มเหลว
+    const sorted = sortStudentsRoster(window.studentsRoster.map(s => ({ ...s })));
 
     // 2. รันเลขที่ 1, 2, 3... ใหม่อัตโนมัติในแต่ละห้อง (คนเข้าได้ 1..N คนออกได้ 99 ไปอยู่ท้าย)
     const classCounters = {};
@@ -2925,55 +3315,26 @@ async function executeAutoSortAndRenumberStudents() {
             grade: s.grade,
             room: s.room,
             no: newNo,
-            gender: s.gender || (getStudentGenderSortKey(s) === 1 ? "1" : "2"),
+            gender: resolveStudentGender(s),
             status: s.status || "เข้า",
             out_reason: s.outReason || null,
             out_date: s.outDate || null
         });
     });
 
-    window.studentsRoster = sorted;
-    renderStudentList();
-
-    const doSave = confirm(
-        `จัดเรียงลำดับและรันเลขที่ในแต่ละห้องใหม่เรียบร้อยแล้ว!\n\n` +
-        `• นร. กำลังศึกษา: รันเลขที่ 1..N ต่อเนื่อง (เพศชายขึ้นก่อน ➡️ ตามด้วยเพศหญิง)\n` +
-        `• นร. ย้ายออก/จำหน่าย: กำหนดเป็นเลขที่ 99 ย้ายไปอยู่ท้ายห้องเสมอ\n\n` +
-        `ต้องการบันทึกการจัดเรียงเลขที่ใหม่นี้ลงฐานข้อมูล Supabase ทันทีเลยหรือไม่?`
-    );
-
-    if (doSave) {
-        setLoader(true);
-        const db = getStudentsSupabase();
-        try {
-            if (db) {
-                const { error } = await db.from('std').upsert(updatedPayload, { onConflict: 'student_id' });
-                if (error) {
-                    console.warn("Supabase autoSort upsert fallback notice:", error.message);
-                    const fallbackPayload = updatedPayload.map(r => ({
-                        student_id: r.student_id,
-                        full_name: r.full_name,
-                        grade: r.grade,
-                        room: r.room,
-                        no: r.no,
-                        gender: r.gender
-                    }));
-                    const { error: err2 } = await db.from('std').upsert(fallbackPayload, { onConflict: 'student_id' });
-                    if (err2) throw err2;
-                }
-            }
-            showToast(`บันทึกการจัดเรียงเลขที่ใหม่ ${updatedPayload.length} รายการ เรียบร้อย ⚡`, "success");
-            await loadStudents();
-        } catch (err) {
-            console.error("autoSortAndRenumberStudents error:", err);
-            showToast(`เกิดข้อผิดพลาดในการบันทึก: ${err.message || err}`, "error");
-        } finally {
-            setLoader(false);
-        }
-    } else {
-        showToast("จัดเรียงเลขที่บนหน้าจอแล้ว (ยังไม่ได้บันทึกลงฐานข้อมูล)", "info");
+    setLoader(true);
+    try {
+        await commitRoomResequenceToDb(db, updatedPayload);
+        window.studentsRoster = sorted;
+        showToast(`บันทึกการจัดเรียงเลขที่ใหม่ ${updatedPayload.length} รายการ เรียบร้อย ⚡`, "success");
+        await loadStudents();
+    } catch (err) {
+        console.error("autoSortAndRenumberStudents error:", err);
+        showToast(`เกิดข้อผิดพลาดในการบันทึก: ${err.message || err}`, "error");
+    } finally {
+        setLoader(false);
     }
-};
+}
 
 // =========================================================================
 // แก้ไขข้อมูลโดยตรงในแถว (Inline Row Editing)
@@ -2996,7 +3357,10 @@ function executeStartInlineEditRow(studentId) {
 
     const isOut = (s.status === "ออก");
     const cleanGrade = String(s.grade || "").replace(/[^0-9]/g, "") || "1";
-    const genderVal = s.gender || ((s.fullName || "").includes("ด.ช.") || (s.fullName || "").includes("นาย") ? "1" : "2");
+    const genderVal = resolveStudentGender(s);
+    const safeId = escapeStudentHtml(s.studentId);
+    const safeName = escapeStudentHtml(s.fullName);
+    const safeRoom = escapeStudentHtml(s.room || "1");
 
     tr.innerHTML = `
         <!-- 1. สถานะ เข้า / ออก -->
@@ -3010,22 +3374,22 @@ function executeStartInlineEditRow(studentId) {
         <!-- 2. เลขที่ (ไม่อนุญาตให้แก้ไข - รันอัตโนมัติ) -->
         <td style="text-align: center; font-weight: 700; color: #475569;">
             <span title="ระบบรันเลขอัตโนมัติตามเพศและรหัสนักเรียน">${s.no || '-'}</span>
-            <input type="hidden" data-inline-field="no" value="${s.no || ''}">
+            <input type="hidden" data-inline-field="no" value="${escapeStudentHtml(s.no || '')}">
         </td>
 
         <!-- 3. รหัสนักเรียน (PK) -->
         <td style="text-align: center;">
-            <input type="text" class="sheet-input sheet-input-id" style="width: 95px; text-align: center; background: #f1f5f9; color: #4338ca;" value="${s.studentId}" data-inline-field="studentId" readonly title="รหัสนักเรียนเป็น Primary Key">
+            <input type="text" class="sheet-input sheet-input-id" style="width: 95px; text-align: center; background: #f1f5f9; color: #4338ca;" value="${safeId}" data-inline-field="studentId" readonly title="รหัสนักเรียนเป็น Primary Key">
         </td>
 
         <!-- 4. ชื่อ - นามสกุล -->
         <td>
-            <input type="text" class="sheet-input" style="min-width: 180px; font-weight: 600;" value="${s.fullName}" data-inline-field="fullName" placeholder="คำนำหน้าและชื่อ-นามสกุล" onkeydown="handleInlineRowKeydown(event, '${sId}')" oninput="handleSheetNameInput(this)">
+            <input type="text" class="sheet-input" style="min-width: 180px; font-weight: 600;" value="${safeName}" data-inline-field="fullName" placeholder="คำนำหน้าและชื่อ-นามสกุล" data-student-id="${safeId}" onkeydown="handleInlineRowKeydown(event, this.dataset.studentId)" oninput="handleSheetNameInput(this)">
         </td>
 
         <!-- 5. ระดับชั้น -->
         <td style="text-align: center;">
-            <select class="sheet-select" style="width: 75px;" data-inline-field="grade" onkeydown="handleInlineRowKeydown(event, '${sId}')">
+            <select class="sheet-select" style="width: 75px;" data-inline-field="grade" data-student-id="${safeId}" onkeydown="handleInlineRowKeydown(event, this.dataset.studentId)">
                 <option value="1" ${cleanGrade === '1' ? 'selected' : ''}>ม.1</option>
                 <option value="2" ${cleanGrade === '2' ? 'selected' : ''}>ม.2</option>
                 <option value="3" ${cleanGrade === '3' ? 'selected' : ''}>ม.3</option>
@@ -3037,12 +3401,12 @@ function executeStartInlineEditRow(studentId) {
 
         <!-- 6. ห้อง -->
         <td style="text-align: center;">
-            <input type="number" class="sheet-input" style="width: 60px; text-align: center;" value="${s.room || '1'}" data-inline-field="room" min="1" max="15" onkeydown="handleInlineRowKeydown(event, '${sId}')">
+            <input type="number" class="sheet-input" style="width: 60px; text-align: center;" value="${safeRoom}" data-inline-field="room" min="1" max="15" data-student-id="${safeId}" onkeydown="handleInlineRowKeydown(event, this.dataset.studentId)">
         </td>
 
         <!-- 7. เพศ -->
         <td style="text-align: center;">
-            <select class="sheet-select" style="width: 85px;" data-inline-field="gender" onkeydown="handleInlineRowKeydown(event, '${sId}')">
+            <select class="sheet-select" style="width: 85px;" data-inline-field="gender" data-student-id="${safeId}" onkeydown="handleInlineRowKeydown(event, this.dataset.studentId)">
                 <option value="1" ${genderVal === '1' ? 'selected' : ''}>👦 ชาย</option>
                 <option value="2" ${genderVal === '2' ? 'selected' : ''}>👧 หญิง</option>
             </select>
@@ -3051,10 +3415,10 @@ function executeStartInlineEditRow(studentId) {
         <!-- 8. ปุ่มบันทึก & ยกเลิก (ในแถวนี้เลย) -->
         <td style="text-align: center;">
             <div style="display: inline-flex; align-items: center; gap: 5px;">
-                <button type="button" class="action-icon-btn btn-save-inline" onclick="saveInlineEditRow('${sId}')" title="บันทึกการแก้ไขแถวนี้" style="background: #10b981; color: white; border-color: #10b981;">
+                <button type="button" class="action-icon-btn btn-save-inline" data-student-id="${safeId}" onclick="saveInlineEditRow(this.dataset.studentId)" title="บันทึกการแก้ไขแถวนี้" style="background: #10b981; color: white; border-color: #10b981;">
                     <i class="fa-solid fa-check"></i>
                 </button>
-                <button type="button" class="action-icon-btn btn-cancel-inline" onclick="cancelInlineEditRow('${sId}')" title="ยกเลิก" style="background: #f1f5f9; color: #64748b; border-color: #cbd5e1;">
+                <button type="button" class="action-icon-btn btn-cancel-inline" data-student-id="${safeId}" onclick="cancelInlineEditRow(this.dataset.studentId)" title="ยกเลิก" style="background: #f1f5f9; color: #64748b; border-color: #cbd5e1;">
                     <i class="fa-solid fa-xmark"></i>
                 </button>
             </div>
@@ -3108,13 +3472,10 @@ window.saveInlineEditRow = async function(studentId) {
     let no = noInput ? parseInt(noInput.value, 10) || s.no : s.no;
     const rawG = gradeInput ? gradeInput.value.trim() : s.grade;
     const grade = rawG.startsWith("ม.") ? rawG : `ม.${String(rawG).replace(/[^0-9]/g, "") || "1"}`;
-    const room = roomInput ? roomInput.value.trim() : s.room;
+    const rawRoom = roomInput ? roomInput.value.replace(/[^0-9]/g, "").trim() : String(s.room || "1");
+    const roomNum = parseInt(rawRoom, 10);
     const gender = genderInput ? genderInput.value.trim() : s.gender;
     const status = statusInput ? statusInput.value.trim() : s.status;
-
-    if (status === "ออก") {
-        no = 99;
-    }
 
     if (!fullName) {
         showToast("กรุณากรอกชื่อ-นามสกุล", "error");
@@ -3122,8 +3483,31 @@ window.saveInlineEditRow = async function(studentId) {
         return;
     }
 
-    setLoader(true);
+    if (!rawRoom || isNaN(roomNum) || roomNum < 1) {
+        showToast("กรุณาระบุเลขห้องที่ถูกต้อง (ตั้งแต่ 1 ขึ้นไป)", "error");
+        if (roomInput) roomInput.focus();
+        return;
+    }
+    const room = String(roomNum);
+
+    if (status === "ออก") {
+        no = 99;
+    } else if (isNaN(no) || no >= 99) {
+        // กรณีเปลี่ยนจาก ออก -> เข้า ให้คำนวณเลขที่ถัดไปในห้อง (ไม่ให้ค้างเลข 99)
+        no = window.getNextClassStudentNumber(grade, room);
+    }
+
     const db = getStudentsSupabase();
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
+    }
+
+    setLoader(true);
+
+    const oldGrade = s.grade;
+    const oldRoom = s.room;
+    const prevSnapshot = { ...s };
 
     const outReason = status === "ออก" ? (s.outReason || "ย้าย รร") : null;
     const outDate = status === "ออก" ? (s.outDate || getTodayIsoDate()) : null;
@@ -3141,25 +3525,10 @@ window.saveInlineEditRow = async function(studentId) {
     };
 
     try {
-        if (db) {
-            const { error } = await db.from('std').upsert(payload, { onConflict: 'student_id' });
-            if (error) {
-                console.warn("Supabase inline upsert fallback notice:", error.message);
-                const fallbackPayload = {
-                    student_id: sId,
-                    full_name: fullName,
-                    grade: grade,
-                    room: room,
-                    no: no,
-                    gender: gender
-                };
-                const { error: err2 } = await db.from('std').upsert(fallbackPayload, { onConflict: 'student_id' });
-                if (err2) throw err2;
-            }
-        }
+        await commitRoomResequenceToDb(db, [payload]);
 
         const isStatusChanged = (s.status !== status);
-        const isRoomOrGradeOrGenderChanged = (s.grade !== grade || s.room !== room || s.gender !== gender);
+        const isRoomOrGradeOrGenderChanged = (oldGrade !== grade || oldRoom !== room || s.gender !== gender);
 
         s.fullName = fullName;
         s.no = no;
@@ -3170,21 +3539,31 @@ window.saveInlineEditRow = async function(studentId) {
         s.outReason = outReason || "";
         s.outDate = outDate || "";
 
-        setLocalStatus(sId, status, s.outReason, s.outDate);
-
-        showToast(`บันทึกข้อมูล ${fullName} เรียบร้อย ⚡`, "success");
-
-        populateClassRoomDropdown();
-        updateSummaryCounters();
-
         if (isRoomOrGradeOrGenderChanged || isStatusChanged || status === "ออก") {
-            resequenceRoomNumbers(grade, room);
+            const updatesMap = {};
+            resequenceRoomNumbers(grade, room).forEach(u => { updatesMap[u.student_id] = u; });
+            if (oldGrade !== grade || oldRoom !== room) {
+                resequenceRoomNumbers(oldGrade, oldRoom).forEach(u => { updatesMap[u.student_id] = u; });
+            }
+            const reseqUpdates = Object.values(updatesMap);
+            if (reseqUpdates.length > 0) {
+                await commitRoomResequenceToDb(db, reseqUpdates);
+            }
             window.studentsRoster = sortStudentsRoster(window.studentsRoster || []);
+            setLocalStatus(sId, status, s.outReason, s.outDate);
+            populateClassRoomDropdown();
+            updateSummaryCounters();
             renderStudentList();
         } else {
+            setLocalStatus(sId, status, s.outReason, s.outDate);
+            populateClassRoomDropdown();
+            updateSummaryCounters();
             renderSingleStudentRowView(s);
         }
+
+        showToast(`บันทึกข้อมูล ${fullName} เรียบร้อย ⚡`, "success");
     } catch (err) {
+        Object.assign(s, prevSnapshot);
         console.error("saveInlineEditRow error:", err);
         showToast(`เกิดข้อผิดพลาดในการบันทึก: ${err.message || err}`, "error");
     } finally {
@@ -3207,17 +3586,21 @@ function renderSingleStudentRowView(s) {
         tr.classList.remove("is-out");
     }
 
-    const isMale = (s.fullName || "").includes("ด.ช.") || (s.fullName || "").includes("นาย") || s.gender === "1";
+    const genderVal = resolveStudentGender(s);
+    const isMale = (genderVal === "1");
     const avatarEmoji = isMale ? "👦" : "👧";
     const rawGrade = String(s.grade || "").trim();
     const cleanGrade = rawGrade.replace(/[^0-9]/g, "") || "1";
-    const displayGrade = rawGrade.startsWith("ม.") ? rawGrade : `ม.${cleanGrade}`;
-    const genderVal = s.gender || (isMale ? "1" : "2");
+    const displayGrade = escapeStudentHtml(rawGrade.startsWith("ม.") ? rawGrade : `ม.${cleanGrade}`);
+    const safeId = escapeStudentHtml(s.studentId);
+    const safeName = escapeStudentHtml(s.fullName);
+    const safeRoom = escapeStudentHtml(s.room || "1");
+    const safeRemark = escapeStudentHtml(getStudentOutRemark(s));
 
     tr.innerHTML = `
         <!-- 1. ปุ่มสถานะ เข้า / ออก หน้าสุด -->
         <td style="text-align: center;">
-            <button type="button" id="status-btn-${s.studentId}" class="btn-status-toggle ${isOut ? 'status-out' : 'status-in'}" onclick="toggleStudentStatus('${s.studentId}')" title="คลิกสลับสถานะ เข้า / ออก">
+            <button type="button" id="status-btn-${safeId}" data-student-id="${safeId}" class="btn-status-toggle ${isOut ? 'status-out' : 'status-in'}" onclick="toggleStudentStatus(this.dataset.studentId)" title="คลิกสลับสถานะ เข้า / ออก">
                 ${isOut ? `<i class="fa-solid fa-circle-xmark"></i> ออก` : `<i class="fa-solid fa-circle-check"></i> เข้า`}
             </button>
         </td>
@@ -3229,12 +3612,12 @@ function renderSingleStudentRowView(s) {
 
         <!-- 3. รหัสนักเรียน -->
         <td style="text-align: center; font-family: monospace; font-weight: 700; color: #4338ca;">
-            ${s.studentId}
+            ${safeId}
         </td>
 
         <!-- 4. ชื่อ - นามสกุล -->
         <td style="font-weight: 600; color: #1e293b;">
-            <span style="font-size: 13px; margin-right: 4px;">${avatarEmoji}</span> <span>${s.fullName}</span>${isOut ? ` <span class="student-out-badge" title="จำหน่าย / ย้ายออก (${getStudentOutRemark(s)})">(${getStudentOutRemark(s)})</span>` : ''}
+            <span style="font-size: 13px; margin-right: 4px;">${avatarEmoji}</span> <span>${safeName}</span>${isOut ? ` <span class="student-out-badge" title="จำหน่าย / ย้ายออก (${safeRemark})">(${safeRemark})</span>` : ''}
         </td>
 
         <!-- 5. ระดับชั้น -->
@@ -3246,7 +3629,7 @@ function renderSingleStudentRowView(s) {
 
         <!-- 6. ห้อง -->
         <td style="text-align: center; font-weight: 600; color: #475569;">
-            ห้อง ${s.room}
+            ห้อง ${safeRoom}
         </td>
 
         <!-- 7. เพศ -->
@@ -3257,10 +3640,10 @@ function renderSingleStudentRowView(s) {
         <!-- 8. จัดการ: ปุ่มแก้ไขในแถวนี้ และปุ่มลบ -->
         <td style="text-align: center;">
             <div style="display: inline-flex; align-items: center; gap: 4px;">
-                <button type="button" class="action-icon-btn" onclick="startInlineEditRow('${s.studentId}')" title="แก้ไขข้อมูลในแถวนี้">
+                <button type="button" class="action-icon-btn" data-student-id="${safeId}" onclick="startInlineEditRow(this.dataset.studentId)" title="แก้ไขข้อมูลในแถวนี้">
                     <i class="fa-solid fa-pen-to-square"></i>
                 </button>
-                <button type="button" class="action-icon-btn btn-delete" onclick="confirmDeleteStudent('${s.studentId}', '${s.fullName}')" title="ลบออกจากระบบ">
+                <button type="button" class="action-icon-btn btn-delete" data-student-id="${safeId}" data-student-name="${safeName}" onclick="confirmDeleteStudent(this.dataset.studentId, this.dataset.studentName)" title="ลบออกจากระบบ">
                     <i class="fa-solid fa-trash-can"></i>
                 </button>
             </div>
@@ -3344,18 +3727,42 @@ window.closeStudentModal = function() {
     document.getElementById("modal-student").style.display = "none";
 };
 
+window.updateModalStudentExpectedNo = function() {
+    const gEl = document.getElementById("input-student-grade");
+    const rEl = document.getElementById("input-student-room");
+    const noEl = document.getElementById("input-student-no");
+    const stEl = document.getElementById("input-student-status");
+    const origEl = document.getElementById("edit-original-id");
+    if (!gEl || !rEl || !noEl) return;
+
+    if (stEl && stEl.value === "ออก") {
+        noEl.value = 99;
+        return;
+    }
+    const origId = origEl ? origEl.value.trim() : "";
+    if (!origId) {
+        noEl.value = window.getNextClassStudentNumber(gEl.value, rEl.value);
+    }
+};
+
 window.handleSaveStudent = async function(e) {
     e.preventDefault();
     if (!isAcademicAuthorized()) {
         ensureAcademicAuth(() => window.handleSaveStudent(e), "บันทึกข้อมูลนักเรียน");
         return;
     }
-    const originalId = document.getElementById("edit-original-id").value;
-    const studentId = document.getElementById("input-student-id").value.trim();
+    const originalId = document.getElementById("edit-original-id").value.trim();
+    const idInputEl = document.getElementById("input-student-id");
+    let studentId = idInputEl ? idInputEl.value.trim() : "";
+    if (!originalId && studentId) {
+        studentId = normalizeStudentId5(studentId);
+        if (idInputEl && idInputEl.value !== studentId) idInputEl.value = studentId;
+    }
     const fullName = document.getElementById("input-student-name").value.trim();
     const rawG = document.getElementById("input-student-grade").value.trim();
     const grade = rawG.startsWith("ม.") ? rawG : `ม.${String(rawG).replace(/[^0-9]/g, "") || "1"}`;
-    const room = document.getElementById("input-student-room").value.trim();
+    const rawRoom = document.getElementById("input-student-room").value.replace(/[^0-9]/g, "").trim();
+    const roomNum = parseInt(rawRoom, 10);
     const no = parseInt(document.getElementById("input-student-no").value, 10) || 1;
     const status = document.getElementById("input-student-status").value;
     const outReason = status === "ออก" ? (document.getElementById("input-student-out-reason")?.value.trim() || "ย้าย รร") : null;
@@ -3366,23 +3773,44 @@ window.handleSaveStudent = async function(e) {
         return;
     }
 
-    // หากเป็นการเพิ่มนักเรียนใหม่ ให้ตรวจว่ารหัสนักเรียนซ้ำในระบบหรือไม่
+    if (!rawRoom || isNaN(roomNum) || roomNum < 1) {
+        showToast("กรุณาระบุเลขห้องที่ถูกต้อง (ตั้งแต่ 1 ขึ้นไป)", "error");
+        return;
+    }
+    const room = String(roomNum);
+
+    const db = getStudentsSupabase();
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
+    }
+
+    // หากเป็นการเพิ่มนักเรียนใหม่ ให้ตรวจว่ารหัสนักเรียนซ้ำในระบบหรือในฐานข้อมูลหรือไม่
     if (!originalId) {
-        const existing = (window.studentsRoster || []).find(it => String(it.studentId).trim() === studentId);
+        const existing = (window.studentsRoster || []).find(it => normalizeStudentId5(String(it.studentId).trim()) === studentId);
         if (existing) {
             showToast(`รหัสนักเรียน ${studentId} มีอยู่แล้วในระบบ (${existing.grade}/${existing.room} "${existing.fullName}") กรุณาใช้รหัสอื่น`, "error");
             return;
         }
+        try {
+            const idVariants = getStudentIdCheckVariants(studentId);
+            const { data: dbDups, error: dupErr } = await db.from('std').select('student_id, full_name, grade, room').in('student_id', idVariants).limit(1);
+            if (!dupErr && dbDups && dbDups.length > 0) {
+                const dbDup = dbDups[0];
+                showToast(`รหัสนักเรียน ${studentId} มีอยู่แล้วในฐานข้อมูล (${dbDup.student_id}: ${dbDup.grade}/${dbDup.room} "${dbDup.full_name}") กรุณาใช้รหัสอื่น`, "error");
+                return;
+            }
+        } catch (dupErr) {}
     }
 
+    const origStudent = originalId ? (window.studentsRoster || []).find(it => it.studentId === originalId) : null;
     const detectedGender = window.autoDetectGenderFromName ? window.autoDetectGenderFromName(fullName) : null;
-    const gender = detectedGender || (fullName.includes("ด.ช.") || fullName.includes("นาย") ? "1" : "2");
+    const gender = detectedGender || (origStudent ? resolveStudentGender(origStudent) : resolveStudentGender(fullName));
 
     setLoader(true);
-    const db = getStudentsSupabase();
 
     let finalNo = (status === "ออก") ? 99 : no;
-    if (status === "เข้า" && finalNo >= 99) {
+    if (status === "เข้า" && (!originalId || finalNo >= 99)) {
         finalNo = window.getNextClassStudentNumber(grade, room);
     }
 
@@ -3399,23 +3827,28 @@ window.handleSaveStudent = async function(e) {
     };
 
     try {
-        if (db) {
-            // บันทึกหรืออัปเดตลงตาราง std ใน Supabase
-            const { error } = await db.from('std').upsert(payload, { onConflict: 'student_id' });
-            if (error) {
-                // หากคอลัมน์ status/out_reason/out_date ยังไม่มีบน Supabase ให้ fallback บันทึกเฉพาะคอลัมน์เดิม
-                console.warn("Supabase upsert with out columns notice:", error.message);
-                const fallbackPayload = {
-                    student_id: studentId,
-                    full_name: fullName,
-                    grade: grade,
-                    room: room,
-                    no: no,
-                    gender: gender
-                };
-                const { error: err2 } = await db.from('std').upsert(fallbackPayload, { onConflict: 'student_id' });
-                if (err2) throw err2;
-            }
+        await commitRoomResequenceToDb(db, [payload]);
+
+        const updatedRoster = (window.studentsRoster || []).map(it => ({ ...it }));
+        const idx = updatedRoster.findIndex(it => it.studentId === studentId);
+        const newEntry = {
+            studentId, fullName, grade, room, no: finalNo, gender, status,
+            outReason: outReason || "", outDate: outDate || ""
+        };
+        if (idx >= 0) updatedRoster[idx] = newEntry;
+        else updatedRoster.push(newEntry);
+
+        const prevRoster = window.studentsRoster;
+        window.studentsRoster = updatedRoster;
+        const updatesMap = {};
+        resequenceRoomNumbers(grade, room).forEach(u => { updatesMap[u.student_id] = u; });
+        if (origStudent && (origStudent.grade !== grade || origStudent.room !== room)) {
+            resequenceRoomNumbers(origStudent.grade, origStudent.room).forEach(u => { updatesMap[u.student_id] = u; });
+        }
+        window.studentsRoster = prevRoster;
+        const reseqRows = Object.values(updatesMap);
+        if (reseqRows.length > 0) {
+            await commitRoomResequenceToDb(db, reseqRows);
         }
 
         // เซฟสถานะลง Local Cache
@@ -3479,12 +3912,35 @@ async function deleteStudent(studentId) {
         ensureAcademicAuth(() => deleteStudent(studentId), "ลบข้อมูลนักเรียน");
         return;
     }
-    setLoader(true);
     const db = getStudentsSupabase();
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
+    }
+
+    const sIdStr = String(studentId);
+    const deletedStudent = (window.studentsRoster || []).find(s => s.studentId === sIdStr);
+
+    setLoader(true);
     try {
-        if (db) {
-            const { error } = await db.from('std').delete().eq('student_id', String(studentId));
-            if (error) throw error;
+        const { error } = await db.from('std').delete().eq('student_id', sIdStr);
+        if (error) throw error;
+
+        removeLocalStatus(sIdStr);
+
+        if (deletedStudent) {
+            const prevRoster = window.studentsRoster;
+            window.studentsRoster = prevRoster.filter(s => s.studentId !== sIdStr);
+            const remainingUpdates = resequenceRoomNumbers(deletedStudent.grade, deletedStudent.room);
+            window.studentsRoster = prevRoster;
+            if (remainingUpdates.length > 0) {
+                await commitRoomResequenceToDb(db, remainingUpdates);
+            }
+        }
+
+        if (window.isSheetEditMode) {
+            window.isSheetEditMode = false;
+            syncRosterActionBarDisplay(false);
         }
 
         showToast("ลบข้อมูลนักเรียนเรียบร้อยแล้ว", "success");
@@ -3518,6 +3974,31 @@ window.closeImportModal = function() {
     document.getElementById("modal-import").style.display = "none";
 };
 
+function parseImportCsvLine(line) {
+    if (line.includes("\t")) return line.split("\t").map(c => c.trim());
+    const result = [];
+    let current = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+            if (inQuotes && line[i + 1] === '"') {
+                current += '"';
+                i++;
+            } else {
+                inQuotes = !inQuotes;
+            }
+        } else if (ch === "," && !inQuotes) {
+            result.push(current.trim());
+            current = "";
+        } else {
+            current += ch;
+        }
+    }
+    result.push(current.trim());
+    return result;
+}
+
 window.previewImportData = function() {
     const rawText = (document.getElementById("import-paste-area").value || "").trim();
     const summaryEl = document.getElementById("import-preview-summary");
@@ -3532,71 +4013,73 @@ window.previewImportData = function() {
     }
 
     const lines = rawText.split(/\r?\n/).filter(line => line.trim().length > 0);
-    const parsed = [];
+    const parsedMap = new Map();
     const roomCounters = {}; // นับเลขที่แยกตามระดับชั้นและห้อง (grade / room)
+    let skippedHeaders = 0;
+    let duplicateCount = 0;
 
     lines.forEach(line => {
-        // แยกตาม Tab (Excel copy) หรือ Comma
-        let cols = line.split("\t");
-        if (cols.length < 2) cols = line.split(",");
-
+        const cols = parseImportCsvLine(line);
         if (cols.length >= 2) {
-            const sId = cols[0].trim();
+            const rawSid = cols[0].trim();
             const name = cols[1].trim();
-            const rawG = cols[2] ? cols[2].replace(/[^0-9]/g, "").trim() : "1";
+            // ข้ามแถวหัวตารางหรือแถวที่รหัสนักเรียนไม่มีตัวเลขอยู่เลย (ป้องกัน Number("") === 0 หลุดเข้ามา)
+            if (!rawSid || !/\d/.test(rawSid) || !name) {
+                skippedHeaders++;
+                return;
+            }
+            const sId = normalizeStudentId5(rawSid);
+
+            const rawG = cols[2] ? cols[2].replace(/[^0-9]/g, "").trim() : "";
             const gradeNum = rawG || "1";
-            const roomNum = cols[3] ? cols[3].replace(/[^0-9]/g, "").trim() || "1" : "1";
+            const rawR = cols[3] ? cols[3].replace(/[^0-9]/g, "").trim() : "";
+            const roomNum = rawR || "1";
             const roomKey = `${gradeNum}_${roomNum}`;
 
-            if (!roomCounters[roomKey]) roomCounters[roomKey] = 0;
-            roomCounters[roomKey]++;
-
-            // ถ้ามีระบุเลขที่มาในคอลัมน์ 4 ให้ใช้ตามนั้น ถ้าไม่มีให้นับแยกตามห้อง
             const parsedNo = cols[4] ? parseInt(cols[4], 10) : null;
-            const no = (!isNaN(parsedNo) && parsedNo > 0) ? parsedNo : roomCounters[roomKey];
-
-            // ตรวจจับเพศ:
-            // 1. ตรวจจากคอลัมน์ cols[5] ถ้ามีระบุ เช่น "ชาย", "หญิง", "1", "2"
-            // 2. เรียกใช้ window.autoDetectGenderFromName(name)
-            // 3. fallback คำนำหน้าชื่อ ด.ช./นาย เป็น 1, ด.ญ./น.ส./นางสาว/นาง/เด็กหญิง เป็น 2
-            let gender = "1";
-            const colGender = cols[5] ? cols[5].trim() : "";
-            if (colGender === "1" || colGender === "ชาย") {
-                gender = "1";
-            } else if (colGender === "2" || colGender === "หญิง") {
-                gender = "2";
-            } else {
-                const autoG = typeof window.autoDetectGenderFromName === "function" ? window.autoDetectGenderFromName(name) : null;
-                if (autoG) {
-                    gender = autoG;
-                } else if (name.includes("ด.ญ.") || name.includes("น.ส.") || name.includes("นางสาว") || name.includes("เด็กหญิง")) {
-                    gender = "2";
-                } else {
-                    gender = "1";
+            let no;
+            if (!isNaN(parsedNo) && parsedNo > 0) {
+                no = parsedNo;
+                if (!roomCounters[roomKey] || parsedNo > roomCounters[roomKey]) {
+                    roomCounters[roomKey] = parsedNo;
                 }
+            } else {
+                if (!roomCounters[roomKey]) roomCounters[roomKey] = 0;
+                roomCounters[roomKey]++;
+                no = roomCounters[roomKey];
             }
 
-            if (sId && name && !isNaN(Number(sId.replace(/[^0-9]/g, "")))) {
-                parsed.push({
-                    student_id: sId,
-                    full_name: name,
-                    grade: `ม.${gradeNum}`,
-                    room: roomNum,
-                    no: no,
-                    gender: gender
-                });
-            }
+            const colGender = cols[5] ? cols[5].trim() : "";
+            const gender = resolveStudentGender({ fullName: name, gender: colGender });
+
+            if (parsedMap.has(sId)) duplicateCount++;
+            parsedMap.set(sId, {
+                student_id: sId,
+                full_name: name,
+                grade: `ม.${gradeNum}`,
+                room: roomNum,
+                no: no,
+                gender: gender,
+                status: "เข้า",
+                out_reason: "",
+                out_date: ""
+            });
         }
     });
 
+    const parsed = Array.from(parsedMap.values());
     window.parsedImportRows = parsed;
 
     if (parsed.length > 0) {
-        summaryEl.innerText = `✅ ตรวจพบข้อมูลนักเรียนพร้อมนำเข้า ${parsed.length} รายการ`;
+        const extraNotes = [];
+        if (skippedHeaders > 0) extraNotes.push(`ข้ามแถวหัวตาราง/ไม่สมบูรณ์ ${skippedHeaders} แถว`);
+        if (duplicateCount > 0) extraNotes.push(`รวมรหัสซ้ำ ${duplicateCount} แถว`);
+        const noteStr = extraNotes.length > 0 ? ` (${extraNotes.join(", ")})` : "";
+        summaryEl.innerText = `✅ ตรวจพบข้อมูลนักเรียนพร้อมนำเข้า ${parsed.length} รายการ${noteStr}`;
         confirmBtn.disabled = false;
         confirmBtn.style.opacity = "1";
     } else {
-        summaryEl.innerText = `⚠️ ไม่พบรูปแบบข้อมูลที่ถูกต้อง (ตรวจสอบว่ามีคอลัมน์: รหัส และ ชื่อ-สกุล)`;
+        summaryEl.innerText = `⚠️ ไม่พบรูปแบบข้อมูลที่ถูกต้อง (ตรวจสอบว่ามีคอลัมน์: รหัสที่มีตัวเลข และ ชื่อ-สกุล)`;
         confirmBtn.disabled = true;
         confirmBtn.style.opacity = "0.5";
     }
@@ -3610,29 +4093,18 @@ window.confirmImportData = async function() {
     const rows = window.parsedImportRows;
     if (!rows || rows.length === 0) return;
 
+    const db = getStudentsSupabase();
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
+    }
+
     if (!confirm(`ยืนยันการนำเข้าข้อมูลนักเรียน ${rows.length} คน เข้าสู่ฐานข้อมูลหลัก?`)) return;
 
     setLoader(true);
-    const db = getStudentsSupabase();
 
     try {
-        if (db) {
-            // Upsert batch ลงตาราง std
-            const { error } = await db.from('std').upsert(rows, { onConflict: 'student_id' });
-            if (error) {
-                console.warn("Supabase import fallback notice:", error.message);
-                const fallbackRows = rows.map(r => ({
-                    student_id: r.student_id,
-                    full_name: r.full_name,
-                    grade: r.grade,
-                    room: r.room,
-                    no: r.no,
-                    gender: r.gender
-                }));
-                const { error: err2 } = await db.from('std').upsert(fallbackRows, { onConflict: 'student_id' });
-                if (err2) throw err2;
-            }
-        }
+        await commitRoomResequenceToDb(db, rows);
 
         // ตั้งสถานะเริ่มต้นเป็น เข้า
         rows.forEach(r => setLocalStatus(r.student_id, "เข้า", "", ""));
@@ -3661,13 +4133,14 @@ window.openSelectPdfRoomsModal = function() {
         const sysSettings = localStorage.getItem("sbwk_system_settings");
         const termInput = document.getElementById("pdf-input-term");
         const yearInput = document.getElementById("pdf-input-year");
+        const cfg = getAppConfig();
         if (sysSettings) {
             const parsed = JSON.parse(sysSettings);
             if (termInput && parsed.current_term) termInput.value = parsed.current_term;
             if (yearInput && parsed.academic_year) yearInput.value = parsed.academic_year;
-        } else if (window.GLOBAL_CONFIG) {
-            const gTerm = String(window.GLOBAL_CONFIG.semester || "").replace(/[^0-9]/g, "");
-            const gYear = String(window.GLOBAL_CONFIG.academicYear || "").replace(/[^0-9]/g, "");
+        } else if (cfg && (cfg.semester || cfg.academicYear)) {
+            const gTerm = String(cfg.semester || "").replace(/[^0-9]/g, "");
+            const gYear = String(cfg.academicYear || "").replace(/[^0-9]/g, "");
             if (termInput && gTerm) termInput.value = gTerm;
             if (yearInput && gYear) yearInput.value = gYear;
         }
@@ -3817,10 +4290,11 @@ window.generateAndPrintMultiRoomPdf = function() {
         return;
     }
 
-    const activeTerm = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.semester) ? String(window.GLOBAL_CONFIG.semester).replace(/[^0-9]/g, "") : "1";
-    const activeYear = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.academicYear) ? String(window.GLOBAL_CONFIG.academicYear).replace(/[^0-9]/g, "") : "2569";
-    const term = (document.getElementById("pdf-input-term")?.value || activeTerm).trim();
-    const year = (document.getElementById("pdf-input-year")?.value || activeYear).trim();
+    const cfg = getAppConfig();
+    const activeTerm = (cfg && cfg.semester) ? String(cfg.semester).replace(/[^0-9]/g, "") : "1";
+    const activeYear = (cfg && cfg.academicYear) ? String(cfg.academicYear).replace(/[^0-9]/g, "") : "2569";
+    const term = escapeStudentHtml((document.getElementById("pdf-input-term")?.value || activeTerm).trim());
+    const year = escapeStudentHtml((document.getElementById("pdf-input-year")?.value || activeYear).trim());
     const checkCols = parseInt(document.getElementById("pdf-input-check-cols")?.value, 10) || 15;
     const advisorInput = (document.getElementById("pdf-input-advisor")?.value || "").trim();
     const includeOut = !!document.getElementById("pdf-checkbox-include-out")?.checked;
@@ -3881,12 +4355,14 @@ window.generateAndPrintMultiRoomPdf = function() {
                 totalPages++;
                 const roomAdv = getRoomAdvisorInfo(g, r);
                 const defaultAdv = roomAdv ? [roomAdv.teacher1, roomAdv.teacher2].filter(Boolean).join(" และ ") : "";
-                const finalAdvisor = advisorInput || defaultAdv;
+                const finalAdvisor = escapeStudentHtml(advisorInput || defaultAdv);
                 const advisorLine = finalAdvisor 
                     ? `<span style="font-weight: 600; text-decoration: underline;">${finalAdvisor}</span>` 
                     : `............................................................................................................................`;
 
                 const pageLabel = chunks.length > 1 ? ` (แผ่นที่ ${chunkIdx + 1}/${chunks.length})` : "";
+                const safeG = escapeStudentHtml(g);
+                const safeR = escapeStudentHtml(r);
 
                 pagesHtml += `
                     <div class="a4-official-page">
@@ -3896,7 +4372,7 @@ window.generateAndPrintMultiRoomPdf = function() {
                             
                             <div style="width: 100%; text-align: center; padding: 0 45px;">
                                 <div style="font-size: 15px; font-weight: 700; color: black; line-height: 1.3; letter-spacing: 0.1px;">
-                                    รายชื่อนักเรียนโรงเรียนซับบอนวิทยาคม &nbsp; ชั้นมัธยมศึกษาปีที่ ${g}/${r}${pageLabel} &nbsp;&nbsp;&nbsp;&nbsp; ภาคเรียนที่ ${term} &nbsp;&nbsp;&nbsp;&nbsp; ปีการศึกษา ${year}
+                                    รายชื่อนักเรียนโรงเรียนซับบอนวิทยาคม &nbsp; ชั้นมัธยมศึกษาปีที่ ${safeG}/${safeR}${pageLabel} &nbsp;&nbsp;&nbsp;&nbsp; ภาคเรียนที่ ${term} &nbsp;&nbsp;&nbsp;&nbsp; ปีการศึกษา ${year}
                                 </div>
                                 <div style="font-size: 13.5px; color: black; margin-top: 3px; line-height: 1.2;">
                                     ครูที่ปรึกษา ${advisorLine}
@@ -3924,28 +4400,30 @@ window.generateAndPrintMultiRoomPdf = function() {
 
                     if (student) {
                         const isOut = (student.status === "ออก");
-                        const statusNote = isOut ? getStudentOutRemark(student) : '';
-                        const nameDisplay = isOut ? `${student.fullName} (${statusNote})` : student.fullName;
+                        const statusNote = isOut ? escapeStudentHtml(getStudentOutRemark(student)) : '';
+                        const safeFullName = escapeStudentHtml(student.fullName);
+                        const safeSid = escapeStudentHtml(student.studentId);
+                        const nameDisplay = isOut ? `${safeFullName} (${statusNote})` : safeFullName;
                         const displayNo = isOut ? 99 : (student.no || globalNo);
 
                         pagesHtml += `
                             <tr style="height: 23.5px;">
-                                <td style="border: 1px solid black; text-align: center; font-size: 13px; font-weight: normal; padding: 1px 2px;">${displayNo}</td>
-                                <td style="border: 1px solid black; text-align: center; font-size: 13px; font-weight: normal; padding: 1px 2px; font-family: 'Sarabun', sans-serif;">${student.studentId}</td>
-                                <td style="border: 1px solid black; text-align: left; padding: 1px 8px; font-size: 13.5px; font-weight: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${nameDisplay}</td>
-                                ${Array(checkCols).fill(0).map(() => '<td style="border: 1px solid black; padding: 0;"></td>').join('')}
-                                <td style="border: 1px solid black; text-align: center; font-size: 11.5px; font-weight: normal; padding: 1px 2px; color: ${isOut ? '#dc2626' : 'black'};">${statusNote}</td>
+                                <td style="border: 0.6px solid black; text-align: center; font-size: 13px; font-weight: normal; padding: 1px 2px;">${displayNo}</td>
+                                <td style="border: 0.6px solid black; text-align: center; font-size: 13px; font-weight: normal; padding: 1px 2px; font-family: 'Sarabun', sans-serif;">${safeSid}</td>
+                                <td style="border: 0.6px solid black; text-align: left; padding: 1px 8px; font-size: 13.5px; font-weight: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${nameDisplay}</td>
+                                ${Array(checkCols).fill(0).map(() => '<td style="border: 0.6px solid black; padding: 0;"></td>').join('')}
+                                <td style="border: 0.6px solid black; text-align: center; font-size: 11px; font-weight: normal; padding: 1px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: ${isOut ? '#dc2626' : 'black'};">${statusNote}</td>
                             </tr>
                         `;
                     } else {
                         // บรรทัดว่างพร้อมเส้นตารางสมบูรณ์แบบ
                         pagesHtml += `
                             <tr style="height: 23.5px;">
-                                <td style="border: 1px solid black; text-align: center; font-size: 12px; padding: 1px 2px;"></td>
-                                <td style="border: 1px solid black; padding: 1px 2px;"></td>
-                                <td style="border: 1px solid black; padding: 1px 6px;"></td>
-                                ${Array(checkCols).fill(0).map(() => '<td style="border: 1px solid black; padding: 0;"></td>').join('')}
-                                <td style="border: 1px solid black; padding: 1px 2px;"></td>
+                                <td style="border: 0.6px solid black; text-align: center; font-size: 12px; padding: 1px 2px;"></td>
+                                <td style="border: 0.6px solid black; padding: 1px 2px;"></td>
+                                <td style="border: 0.6px solid black; padding: 1px 6px;"></td>
+                                ${Array(checkCols).fill(0).map(() => '<td style="border: 0.6px solid black; padding: 0;"></td>').join('')}
+                                <td style="border: 0.6px solid black; padding: 1px 2px;"></td>
                             </tr>
                         `;
                     }
@@ -4077,8 +4555,11 @@ window.downloadPreviewPdf = async function() {
             pageEl.style.margin = "0";
 
             const canvas = await html2canvas(pageEl, {
-                scale: 2.5, // เรนเดอร์ 2.5 เท่า คมชัดระดับ Hi-DPI
+                scale: 2.2,
                 useCORS: true,
+                windowWidth: 794,
+                scrollX: 0,
+                scrollY: 0,
                 backgroundColor: "#ffffff",
                 logging: false
             });
@@ -4088,14 +4569,22 @@ window.downloadPreviewPdf = async function() {
             pageEl.style.borderRadius = prevRadius;
             pageEl.style.margin = prevMargin;
 
-            // ใช้ PNG แบบ Lossless คมชัด 100% ไม่มีเงาเบลอหรือรอยบีบอัดรอบเส้นตาราง/ตัวอักษรแบบ JPEG
             const imgData = canvas.toDataURL("image/png");
 
             if (i > 0) {
                 pdf.addPage("a4", "portrait");
             }
-            // ใส่ลงหน้า A4 เต็มแผ่น (210mm x 297mm) สัดส่วนตรงเป๊ะ ไม่เพี้ยน
-            pdf.addImage(imgData, "PNG", 0, 0, 210, 297, undefined, "FAST");
+            // รักษาอัตราส่วนไม่ให้บีบยืดผิดสัดส่วนหากบางหน้ามีความสูงเกินมาตรฐานเล็กน้อย
+            const imgAspect = canvas.width / canvas.height;
+            let drawW = 210;
+            let drawH = 210 / imgAspect;
+            let drawX = 0;
+            if (drawH > 297) {
+                drawH = 297;
+                drawW = 297 * imgAspect;
+                drawX = (210 - drawW) / 2;
+            }
+            pdf.addImage(imgData, "PNG", drawX, 0, drawW, drawH, undefined, "FAST");
         }
 
         const dateStr = getTodayIsoDate();
@@ -4116,6 +4605,19 @@ window.downloadPreviewPdf = async function() {
 // =========================================================================
 // ส่งออกไฟล์ Excel (CSV) - เอาเฉพาะคนมีตัวตน (กำลังศึกษา) คนออกไม่ใส่
 // =========================================================================
+function sanitizeCsvCell(val, forceQuote = false) {
+    let str = String(val === null || val === undefined ? "" : val);
+    // ป้องกัน CSV Formula Injection (=, +, -, @)
+    if (/^[=+\-@]/.test(str)) {
+        str = `'${str}`;
+    }
+    const escaped = str.replace(/"/g, '""');
+    if (forceQuote || /[",\r\n]/.test(escaped)) {
+        return `"${escaped}"`;
+    }
+    return escaped;
+}
+
 window.exportStudentsToCsv = function() {
     const list = (window.studentsRoster || []).filter(s => s.status !== "ออก");
     if (list.length === 0) {
@@ -4129,15 +4631,16 @@ window.exportStudentsToCsv = function() {
     list.forEach((s, idx) => {
         const advInfo = typeof getRoomAdvisorInfo === "function" ? getRoomAdvisorInfo(s.grade, s.room) : null;
         const advText = advInfo ? [advInfo.teacher1, advInfo.teacher2].filter(Boolean).join(" และ ") : "";
+        const genderText = resolveStudentGender(s) === "1" ? "ชาย" : "หญิง";
         const row = [
-            s.no || (idx + 1),
-            `"${s.studentId}"`,
-            `"${s.fullName}"`,
-            s.grade,
-            s.room,
-            `"${advText}"`,
-            s.gender === "1" ? "ชาย" : "หญิง",
-            s.status || "เข้า"
+            sanitizeCsvCell(s.no || (idx + 1)),
+            sanitizeCsvCell(s.studentId, true),
+            sanitizeCsvCell(s.fullName, true),
+            sanitizeCsvCell(s.grade),
+            sanitizeCsvCell(s.room),
+            sanitizeCsvCell(advText, true),
+            sanitizeCsvCell(genderText),
+            sanitizeCsvCell(s.status || "เข้า")
         ];
         csvContent += row.join(",") + "\n";
     });
@@ -4152,6 +4655,7 @@ window.exportStudentsToCsv = function() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast("ส่งออกไฟล์ CSV สำเร็จเรียบร้อย 📥", "success");
 };
 
@@ -4161,13 +4665,15 @@ window.exportStudentsToCsv = function() {
 // =========================================================================
 window.exportStudentsToExcel = async function() {
     const list = window.studentsRoster || [];
-    if (list.length === 0) {
-        showToast("ไม่พบข้อมูลนักเรียนเพื่อส่งออก", "error");
+    const activeList = list.filter(s => s.status !== "ออก");
+    if (activeList.length === 0) {
+        showToast("ไม่พบข้อมูลนักเรียนที่กำลังศึกษาเพื่อส่งออก", "error");
         return;
     }
 
     if (typeof ExcelJS === "undefined") {
         console.warn("ExcelJS is not loaded, falling back to CSV export.");
+        showToast("ไม่สามารถโหลดไลบรารี Excel (.xlsx) ได้ ระบบจะส่งออกเป็น CSV แทน", "warning");
         return exportStudentsToCsv();
     }
 
@@ -4175,8 +4681,7 @@ window.exportStudentsToExcel = async function() {
         if (typeof setLoader === "function") setLoader(true);
         showToast("กำลังสร้างไฟล์ Excel (.xlsx) ฟอนต์ TH SarabunPSK... 📊", "info");
 
-        // 1. จัดกลุ่มนักเรียนแยกตามห้อง (เอาเฉพาะคนมีตัวตน กำลังศึกษา status !== "ออก" คนออกไม่ใส่)
-        const activeList = list.filter(s => s.status !== "ออก");
+        // 1. จัดกลุ่มนักเรียนแยกตามห้อง (เอาเฉพาะคนมีตัวตน กำลังศึกษา status !== "ออก")
         const roomGroups = {};
         activeList.forEach(s => {
             const g = String(s.grade || "").replace(/[^0-9]/g, "").trim() || "1";
@@ -4212,9 +4717,10 @@ window.exportStudentsToExcel = async function() {
             });
         });
 
-        const schoolName = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.schoolName) || "โรงเรียนซับบอนวิทยาคม";
-        const semester = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.semester) || "ภาคเรียนที่ 1";
-        const academicYear = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.academicYear) || "ปีการศึกษา 2569";
+        const cfg = getAppConfig();
+        const schoolName = (cfg && cfg.schoolName) || "โรงเรียนซับบอนวิทยาคม";
+        const semester = (cfg && cfg.semester) || "ภาคเรียนที่ 1";
+        const academicYear = (cfg && cfg.academicYear) || "ปีการศึกษา 2569";
         const fontName = "TH SarabunPSK";
 
         // สร้างสมุดงาน Excel (Workbook)
@@ -4366,7 +4872,8 @@ const DEFAULT_EMBEDDED_SHEET_LINKS = {
 
 // ดึงลิงก์จาก LocalStorage หรือ config.js หรือค่าเริ่มต้น
 window.getEmbeddedSheetLinks = function() {
-    const base = Object.assign({}, DEFAULT_EMBEDDED_SHEET_LINKS, (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.studentSheetLinks) ? window.GLOBAL_CONFIG.studentSheetLinks : {});
+    const cfg = getAppConfig();
+    const base = Object.assign({}, DEFAULT_EMBEDDED_SHEET_LINKS, (cfg && cfg.studentSheetLinks) ? cfg.studentSheetLinks : {});
     try {
         const stored = localStorage.getItem("sbwk_embedded_sheet_links");
         if (stored) {
@@ -4447,9 +4954,10 @@ window.syncStudentsToGoogleSheet = async function(showFeedback = true) {
             });
         });
 
-        const schoolName = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.schoolName) || "โรงเรียนซับบอนวิทยาคม";
-        const semester = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.semester) || "ภาคเรียนที่ 1";
-        const academicYear = (window.GLOBAL_CONFIG && window.GLOBAL_CONFIG.academicYear) || "ปีการศึกษา 2569";
+        const cfg = getAppConfig();
+        const schoolName = (cfg && cfg.schoolName) || "โรงเรียนซับบอนวิทยาคม";
+        const semester = (cfg && cfg.semester) || "ภาคเรียนที่ 1";
+        const academicYear = (cfg && cfg.academicYear) || "ปีการศึกษา 2569";
 
         const payload = {
             action: "sync_roster_pdf_style",
@@ -4848,16 +5356,38 @@ window.saveSheetLinksFromInputs = function() {
     }
     const keys = ["master", "m1", "m2", "m3", "m4", "m5", "m6"];
     const links = {};
-    keys.forEach(k => {
+    const isValidHttpUrl = (val) => {
+        if (!val) return true;
+        try {
+            const u = new URL(val);
+            return u.protocol === "https:" || u.protocol === "http:";
+        } catch (e) {
+            return false;
+        }
+    };
+
+    for (const k of keys) {
         const input = document.getElementById(`sheet-input-${k}`);
         if (input) {
-            links[k] = input.value.trim();
+            const val = input.value.trim();
+            if (!isValidHttpUrl(val)) {
+                showToast(`ลิงก์ (${k}) ไม่ถูกต้อง ต้องขึ้นต้นด้วย https:// หรือ http://`, "error");
+                input.focus();
+                return;
+            }
+            links[k] = val;
         }
-    });
+    }
 
     const webappInput = document.getElementById("sheet-input-webapp");
     if (webappInput) {
-        links.webAppUrl = webappInput.value.trim();
+        const val = webappInput.value.trim();
+        if (!isValidHttpUrl(val)) {
+            showToast("ลิงก์ Web App ไม่ถูกต้อง ต้องขึ้นต้นด้วย https:// หรือ http://", "error");
+            webappInput.focus();
+            return;
+        }
+        links.webAppUrl = val;
     }
 
     try {
@@ -4879,13 +5409,15 @@ window.resetDefaultSheetLinks = function() {
     if (confirm("ต้องการคืนค่าเริ่มต้นของลิงก์ Google Sheets ทั้งหมดหรือไม่?")) {
         try {
             localStorage.removeItem("sbwk_embedded_sheet_links");
+            const cfg = getAppConfig();
+            const defaults = Object.assign({}, DEFAULT_EMBEDDED_SHEET_LINKS, (cfg && cfg.studentSheetLinks) ? cfg.studentSheetLinks : {});
             const keys = ["master", "m1", "m2", "m3", "m4", "m5", "m6"];
             keys.forEach(k => {
                 const input = document.getElementById(`sheet-input-${k}`);
-                if (input) input.value = DEFAULT_EMBEDDED_SHEET_LINKS[k] || "";
+                if (input) input.value = defaults[k] || "";
             });
             const webappInput = document.getElementById("sheet-input-webapp");
-            if (webappInput) webappInput.value = "";
+            if (webappInput) webappInput.value = defaults.webAppUrl || "";
             renderSheetGradeCards();
             showToast("คืนค่าเริ่มต้นเรียบร้อยแล้ว", "success");
         } catch (e) {}
@@ -4896,11 +5428,37 @@ window.openReceivePdfLinkModal = function() {
     openSelectPdfRoomsModal();
 };
 
+// ซิงค์สถานะการเข้าสู่ระบบ/ออกจากระบบข้ามแท็บแบบอัตโนมัติ
+function handleExternalSessionSync() {
+    updateAuthBadgeUI();
+    if (!isAcademicAuthorized()) {
+        ["modal-student", "modal-student-out-reason", "modal-student-in-confirm", "modal-student-delete-confirm", "modal-import"].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.style.display = "none";
+        });
+        if (window.isSheetEditMode) {
+            window.isSheetEditMode = false;
+            syncRosterActionBarDisplay(false);
+            renderStudentList();
+        }
+        if (window.isTeachersEditMode) {
+            window.isTeachersEditMode = false;
+            renderTeachersAdvisorsView();
+        }
+    }
+}
+
 // Auto initialization (ป้องกันเรียกซ้ำซ้อน รันเพียงครั้งเดียว)
 let isAppInitialized = false;
 function initializeStudentsApp() {
     if (isAppInitialized) return;
     isAppInitialized = true;
+    window.addEventListener("sbwk_session_change", handleExternalSessionSync);
+    window.addEventListener("storage", (e) => {
+        if (e.key === "sbwk_user_session" || e.key === "sbwk_session_login_sync" || e.key === "sbwk_session_logout_sync") {
+            handleExternalSessionSync();
+        }
+    });
     initAcademicPinKeypad();
     updateAuthBadgeUI();
     loadStudents();
