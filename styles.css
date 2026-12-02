@@ -2130,7 +2130,7 @@ textarea.form-control {
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 9999;
+    z-index: 10050;
     transition: opacity 0.3s ease;
 }
 
@@ -2165,7 +2165,7 @@ textarea.form-control {
     position: fixed;
     top: 20px;
     right: 20px;
-    z-index: 10000;
+    z-index: 10060;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -2482,15 +2482,22 @@ textarea.form-control {
     box-shadow: 0 4px 12px rgba(16, 185, 129, 0.2);
 }
 
-#btn-preview-from-checking {
+#btn-preview-from-checking:not(.is-disabled-preview) {
     background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%) !important;
     color: white !important;
     box-shadow: 0 4px 12px rgba(99, 102, 241, 0.3) !important;
 }
 
-#btn-preview-from-checking:hover {
+#btn-preview-from-checking:not(.is-disabled-preview):hover {
     transform: translateY(-2px);
     box-shadow: 0 6px 16px rgba(99, 102, 241, 0.4) !important;
+}
+
+#btn-preview-from-checking.is-disabled-preview {
+    background: #e2e8f0 !important;
+    color: #94a3b8 !important;
+    box-shadow: none !important;
+    cursor: not-allowed !important;
 }
 
 .fab-btn.extended-fab {
@@ -2657,7 +2664,7 @@ textarea.form-control {
         height: 48px !important;
         bottom: 20px !important;
         left: 20px !important;
-        z-index: 9500 !important;
+        z-index: 1200 !important;
         transform: none !important;
         padding: 0 16px !important;
         border-radius: 26px !important;
@@ -3162,6 +3169,17 @@ table.at-risk-table {
     min-width: 120px;
 }
 
+@media (max-width: 480px) {
+    .folder-modal-list.two-cols {
+        flex-direction: column;
+        gap: 10px;
+    }
+    .tooltip-col {
+        width: 100%;
+        min-width: 0;
+    }
+}
+
 .tooltip-col-title {
     font-size: 12px;
     font-weight: 600;
@@ -3494,7 +3512,7 @@ table.at-risk-table {
     
     #status-filters {
         display: grid;
-        grid-template-columns: 75px 1fr 1fr 1fr;
+        grid-template-columns: repeat(3, 1fr);
         gap: 6px;
         width: 100%;
         margin-bottom: 0;
@@ -3605,6 +3623,17 @@ table.at-risk-table {
 }
 
 @media (max-width: 768px) {
+    .interactive-date-pill::after {
+        width: max-content;
+        max-width: calc(100vw - 32px);
+        white-space: normal;
+        text-align: center;
+    }
+    .room-inner-tab-btn {
+        white-space: normal;
+        line-height: 1.25;
+        font-size: 13px;
+    }
     .at-risk-student-name {
         font-size: 13px;
     }

@@ -3,21 +3,35 @@
  * เชื่อมต่อและทำงานผ่าน Supabase Cloud Database 100%
  */
 
+function getIndexAppConfig() {
+    if (typeof window !== "undefined") {
+        if (window.GLOBAL_CONFIG) return window.GLOBAL_CONFIG;
+        if (window.config) return window.config;
+    }
+    if (typeof GLOBAL_CONFIG !== "undefined") return GLOBAL_CONFIG;
+    return {};
+}
+
 let config = {
-    supabaseUrl: (typeof GLOBAL_CONFIG !== "undefined" && GLOBAL_CONFIG.supabaseUrl) ? GLOBAL_CONFIG.supabaseUrl : "https://lkpgexffxxyczxfevqkc.supabase.co",
-    supabaseKey: (typeof GLOBAL_CONFIG !== "undefined" && GLOBAL_CONFIG.supabaseKey) ? GLOBAL_CONFIG.supabaseKey : "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxrcGdleGZmeHh5Y3p4ZmV2cWtjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc0NzA4ODgsImV4cCI6MjEwMzA0Njg4OH0.nZe6-3Hzw2ogcM_akBIK_w-JC9okXvp0r7GSjVj5YSM",
-    schoolName: "โรงเรียนซับบอนวิทยาคม",
-    workGroup: "กลุ่มงานบริหารทั่วไป",
-    semester: "ภาคเรียนที่ 1",
-    academicYear: "ปีการศึกษา 2569"
+    supabaseUrl: getIndexAppConfig().supabaseUrl || "https://lkpgexffxxyczxfevqkc.supabase.co",
+    supabaseKey: getIndexAppConfig().supabaseKey || "eyJhbGciOiJIUzI1NiIsInJlZiI6ImxrcGdleGZmeHh5Y3p4ZmV2cWtjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc0NzA4ODgsImV4cCI6MjEwMzA0Njg4OH0.nZe6-3Hzw2ogcM_akBIK_w-JC9okXvp0r7GSjVj5YSM",
+    schoolName: getIndexAppConfig().schoolName || "โรงเรียนซับบอนวิทยาคม",
+    workGroup: getIndexAppConfig().workGroup || "กลุ่มงานบริหารทั่วไป",
+    semester: getIndexAppConfig().semester || "ภาคเรียนที่ 1",
+    academicYear: getIndexAppConfig().academicYear || "ปีการศึกษา 2569"
 };
 
-// Supabase Instance Getter
+// Supabase Instance Getter (แชร์ instance เดียวกับ config.js ถ้ามี)
 let _supabaseInstance = null;
 function getSupabase() {
+    loadConfig();
+    if (typeof window !== "undefined" && window._supabaseInstance) {
+        return window._supabaseInstance;
+    }
     if (!_supabaseInstance && typeof window.supabase !== "undefined" && config.supabaseUrl && config.supabaseKey) {
         try {
             _supabaseInstance = window.supabase.createClient(config.supabaseUrl, config.supabaseKey);
+            if (typeof window !== "undefined") window._supabaseInstance = _supabaseInstance;
         } catch (e) {
             console.warn("Could not create Supabase client:", e);
         }
@@ -30,6 +44,7 @@ let students = [];       // รายชื่อนักเรียนทั�
 let rooms = [];          // ห้องเรียนทั้งหมดแยกเป็นกลุ่ม
 let holidays = [];       // รายการวันหยุด
 let users = [];          // รายชื่อครู
+let usersDbLoaded = false; // ยืนยันว่าโหลดตาราง usr สำเร็จจริง (ป้องกัน bypass 9999 ตอนเน็ตล่ม)
 let todayLogs = {};      // บันทึกเช็คชื่อของวันนี้แยกตามห้อง (ภาพรวม)
 let todayLogsDetails = {}; // บันทึกเช็คชื่อของวันนี้แยกรายคนเพื่อใช้คงสถานะ: { studentId: status }
 let loggedInUser = null; // ผู้ใช้งานที่เข้าสู่ระบบ
@@ -38,14 +53,20 @@ let currentView = "home";
 let activeGradeFilter = "ALL";
 let activeStatusFilter = "ALL"; // ALL, CHECKED, UNCHECKED
 let activeStatsTab = "accumulated";
-let currentCheckingDate = (function(){
+let currentCheckingDate = (function () {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 })(); // วันที่กำลังดำเนินการเช็คชื่อเริ่มต้นเป็นวันปัจจุบัน
+let activeDateSwitchSeq = 0;
+let activeRoomLoadSeq = 0;
+let isSavingAttendance = false;
+let isVerifyingPin = false;
+let isExportingSummary = false;
 let allStatsData = null; // โหลดสถิติทั้งหมดมาเก็บไว้ในแรมครั้งเดียวตอนเริ่มต้น
 let accumulatedStatsMap = {}; // สถิติสะสมสำเร็จรูปรายคนจากชีท Web_สถิติสะสม
 let documentsData = []; // ประวัติเอกสารและลายเซ็น
 let atRiskTeachersCache = {}; // ข้อมูลครูที่รับผิดชอบเอกสารและลายเซ็น
+let exemptionsCache = {}; // ข้อมูลการผ่อนผันรายนักเรียน
 let signaturePad = null; // ออบเจกต์ลายเซ็นอิเล็กทรอนิกส์
 
 // ตัวแปรควบคุมการเช็คชื่อของห้องที่เลือก
@@ -61,23 +82,86 @@ let authenticatedAdminPin = null; // เก็บ PIN ของแอดมิ�
 let misconductLogs = [];
 let selectedMisconductStudent = null; // นักเรียนที่กำลังจะเพิ่มบันทึกความประพฤติ
 
+function escapeHtml(text) {
+    if (text === null || text === undefined) return '';
+    return String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function normalizeStudentId5(rawId) {
+    const trimmed = String(rawId === null || rawId === undefined ? '' : rawId).trim();
+    if (!trimmed) return '';
+    if (/^\d{1,4}$/.test(trimmed)) {
+        return trimmed.padStart(5, '0');
+    }
+    return trimmed;
+}
+
+function normalizeGradeLabel(rawGrade) {
+    const trimmed = String(rawGrade === null || rawGrade === undefined ? '' : rawGrade).trim();
+    if (!trimmed) return '';
+    const cleaned = trimmed
+        .replace(/^มัธยมศึกษาปีที่\s*/i, '')
+        .replace(/^ม\.?\s*/, '')
+        .trim();
+    return cleaned ? ('ม.' + cleaned) : '';
+}
+
+function normalizeRoleUpper(role) {
+    return String(role || '').trim().toUpperCase();
+}
+
+function isReasonTextStr(s) {
+    if (!s) return false;
+    const str = String(s).trim();
+    const keywords = ["แจ้งว่า", "ลาออก", "ตื่นสาย", "ป่วย", "ลากิจ", "ฝนตก", "เนื่องจาก", "เพราะ", "ติดธุระ", "ย้าย", "ไม่มา", "ขาดเรียน", "รับรองแพทย์", "อุบัติเหตุ", "ไปต่างจังหวัด", "ธุระ"];
+    return keywords.some(kw => str.includes(kw));
+}
+
+function getSafeImageSrc(url) {
+    if (!url || typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return trimmed;
+    return '';
+}
+
+function isStudentExempted(studentId, targetDocOrType = 'ALL') {
+    const normId = normalizeStudentId5(studentId);
+    const ex = exemptionsCache && (exemptionsCache[normId] || exemptionsCache[studentId]);
+    if (!ex) return false;
+    if (!targetDocOrType || targetDocOrType === 'ALL') return true;
+    const types = Array.isArray(ex.types) ? ex.types : [String(ex.type || 'ทั้งหมด')];
+    if (types.includes('ทั้งหมด')) return true;
+    if (targetDocOrType === 'ป.ค.8' || targetDocOrType === 'สาย') {
+        return types.some(t => t === 'สาย' || t.includes('สาย') || t.includes('8'));
+    }
+    if (targetDocOrType === 'ป.ค.9' || targetDocOrType === 'ขาด') {
+        return types.some(t => t === 'ขาด' || t.includes('ขาด') || t.includes('9'));
+    }
+    return true;
+}
+
 // โหลดการตั้งค่าเมื่อเริ่มต้น
 function loadConfig() {
-    // โหลดโดยตรงจาก GLOBAL_CONFIG ในไฟล์ config.js เท่านั้น (สำหรับโฮสติ้ง)
-    if (typeof GLOBAL_CONFIG !== "undefined") {
-        if (GLOBAL_CONFIG.supabaseUrl) config.supabaseUrl = GLOBAL_CONFIG.supabaseUrl;
-        if (GLOBAL_CONFIG.supabaseKey) config.supabaseKey = GLOBAL_CONFIG.supabaseKey;
-        if (GLOBAL_CONFIG.schoolName) config.schoolName = GLOBAL_CONFIG.schoolName;
-        if (GLOBAL_CONFIG.workGroup) config.workGroup = GLOBAL_CONFIG.workGroup;
-        if (GLOBAL_CONFIG.semester) config.semester = GLOBAL_CONFIG.semester;
-        if (GLOBAL_CONFIG.academicYear) config.academicYear = GLOBAL_CONFIG.academicYear;
-    }
+    const cfg = getIndexAppConfig();
+    if (cfg.supabaseUrl) config.supabaseUrl = cfg.supabaseUrl;
+    if (cfg.supabaseKey) config.supabaseKey = cfg.supabaseKey;
+    if (cfg.schoolName) config.schoolName = cfg.schoolName;
+    if (cfg.workGroup) config.workGroup = cfg.workGroup;
+    if (cfg.semester) config.semester = cfg.semester;
+    if (cfg.academicYear) config.academicYear = cfg.academicYear;
 }
 
 /**
  * อัปเดตข้อมูลของโรงเรียนในหน้าจอ UI ตามไฟล์ config.js
  */
 function applyMetadataToUI() {
+    loadConfig();
     const elSchoolName = document.getElementById("sidebar-school-name");
     const elWorkGroup = document.getElementById("sidebar-work-group");
     const elPreviewSchool = document.getElementById("preview-school-name");
@@ -96,9 +180,9 @@ function applyMetadataToUI() {
     document.title = `${config.schoolName} - ระบบเช็คชื่อนักเรียนออนไลน์`;
 }
 
-// ดึงวันที่ปัจจุบัน YYYY-MM-DD
-function getLocalDateString() {
-    const d = new Date();
+// ดึงวันที่ปัจจุบัน YYYY-MM-DD (รองรับส่ง dateObj เข้ามาเหมือน config.js)
+function getLocalDateString(dateObj = new Date()) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
     const year = d.getFullYear();
     const month = ("0" + (d.getMonth() + 1)).slice(-2);
     const day = ("0" + d.getDate()).slice(-2);
@@ -110,11 +194,13 @@ function getLocalDateString() {
  */
 function formatThaiFriendlyDate(dateStr) {
     if (!dateStr) return "";
-    const parts = dateStr.split("-");
-    if (parts.length !== 3) return dateStr;
+    const parts = String(dateStr).trim().split("-");
+    if (parts.length !== 3) return String(dateStr);
     const day = parseInt(parts[2], 10);
     const monthIndex = parseInt(parts[1], 10) - 1;
-    const year = parseInt(parts[0], 10) + 543;
+    const rawYear = parseInt(parts[0], 10);
+    if (isNaN(day) || isNaN(monthIndex) || isNaN(rawYear)) return String(dateStr);
+    const year = rawYear > 2400 ? rawYear : rawYear + 543;
     
     const thaiMonths = [
         "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
@@ -128,11 +214,17 @@ function formatThaiFriendlyDate(dateStr) {
 // แสดงข้อความแจ้งเตือน Toast
 function showToast(message, type = "success") {
     const container = document.getElementById("toast-container");
+    if (!container) return;
     const toast = document.createElement("div");
-    toast.className = `toast ${type}`;
+    const normType = (type === "warn" || type === "warning") ? "warning" : (type === "info" ? "info" : (type === "error" ? "error" : "success"));
+    toast.className = `toast ${normType}`;
+    let icon = "fa-circle-check";
+    if (normType === "error") icon = "fa-circle-exclamation";
+    else if (normType === "warning") icon = "fa-triangle-exclamation";
+    else if (normType === "info") icon = "fa-circle-info";
     toast.innerHTML = `
-        <i class="fa-solid ${type === 'success' ? 'fa-circle-check' : 'fa-circle-exclamation'}"></i>
-        <span>${message}</span>
+        <i class="fa-solid ${icon}"></i>
+        <span>${escapeHtml(message)}</span>
     `;
     container.appendChild(toast);
     
@@ -146,6 +238,7 @@ function showToast(message, type = "success") {
 // แสดง/ซ่อน Loader (มีเอฟเฟกต์เบลอกึ่งโปร่งใส ป้องกันจอกระพริบ)
 function setLoader(show) {
     const loader = document.getElementById("app-loading");
+    if (!loader) return;
     if (show) {
         loader.classList.remove("hidden");
     } else {
@@ -239,7 +332,10 @@ function loadScriptAsync(src) {
         const script = document.createElement("script");
         script.src = src;
         script.onload = () => resolve(true);
-        script.onerror = () => reject(new Error(`Failed to load script: ${src}`));
+        script.onerror = () => {
+            delete loadedScripts[src];
+            reject(new Error(`Failed to load script: ${src}`));
+        };
         document.head.appendChild(script);
     });
     return loadedScripts[src];
@@ -270,6 +366,76 @@ async function ensurePdfLibrariesLoaded() {
     }
 }
 
+function applyTrackingAndExemptionCaches(pk8Rows, pk9Rows, exmRows) {
+    const combinedTrackingRows = [
+        ...(pk8Rows || []).map(r => ({ ...r, doc_type: 'ป.ค.8' })),
+        ...(pk9Rows || []).map(r => ({ ...r, doc_type: 'ป.ค.9' }))
+    ];
+    atRiskTeachersCache = {};
+    documentsData = combinedTrackingRows.map(t => ({
+        studentId: normalizeStudentId5(t.student_id),
+        documentType: `${t.doc_type}_ครั้งที่${t.notice_count}`,
+        signatureBase64: t.parent_sign || ''
+    }));
+
+    combinedTrackingRows.forEach(t => {
+        const hrTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.hr_name || u.name === t.hr_name) : null;
+        const saTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.sa_name || u.name === t.sa_name) : null;
+        const sId = normalizeStudentId5(t.student_id);
+        const dType = String(t.doc_type || '').trim();
+        const nCount = parseInt(t.notice_count, 10) || 1;
+        const cacheItem = {
+            studentId: sId,
+            docType: dType,
+            noticeCount: nCount,
+            hr: hrTeacher ? hrTeacher.name : (t.hr_name || ''),
+            sa: saTeacher ? saTeacher.name : (t.sa_name || ''),
+            parentName: t.parent_name || '',
+            docDate: t.doc_date || '',
+            reason: t.reason || '',
+            hrSign: t.hr_sign || '',
+            saSign: t.sa_sign || '',
+            parentSign: t.parent_sign || '',
+            signatureBase64: t.parent_sign || ''
+        };
+        atRiskTeachersCache[`${sId}|${dType}|ครั้งที่${nCount}`] = cacheItem;
+        atRiskTeachersCache[`${sId}|${dType}|${nCount}`] = cacheItem;
+        atRiskTeachersCache[`${sId}|${dType}_ครั้งที่${nCount}`] = cacheItem;
+    });
+
+    exemptionsCache = {};
+    (exmRows || []).forEach(e => {
+        const normId = normalizeStudentId5(e.student_id);
+        if (!normId) return;
+        const st = (typeof students !== 'undefined' && students)
+            ? students.find(s => normalizeStudentId5(s.studentId) === normId)
+            : null;
+        const rowType = String(e.type || 'ทั้งหมด').trim() || 'ทั้งหมด';
+        const rowReason = String(e.reason || '').trim();
+        const rowDate = e.created_at || e.updated_at || e.date || '';
+        const prev = exemptionsCache[normId];
+        if (!prev) {
+            exemptionsCache[normId] = {
+                studentId: normId,
+                studentName: st ? st.fullName : normId,
+                fullName: st ? st.fullName : normId,
+                gradeRoom: st ? `${st.grade}/${st.room}` : '-',
+                type: rowType,
+                types: [rowType],
+                reason: rowReason,
+                date: rowDate
+            };
+        } else {
+            if (!prev.types.includes(rowType)) prev.types.push(rowType);
+            prev.type = prev.types.includes('ทั้งหมด') ? 'ทั้งหมด' : prev.types.join(', ');
+            if (rowReason && (!prev.reason || !prev.reason.includes(rowReason))) {
+                prev.reason = prev.reason ? `${prev.reason} | ${rowReason}` : rowReason;
+            }
+            if (!prev.date && rowDate) prev.date = rowDate;
+        }
+    });
+}
+
 /**
  * ประมวลผลสถานะเช็คชื่อประจำวันแบบ Sparse (room_checks + att)
  */
@@ -280,40 +446,69 @@ function populateTodayAttendance(roomChecksList, attendanceList) {
 
     // 1. ระบุห้องที่ได้รับการเช็คชื่อแล้วจาก room_checks
     (roomChecksList || []).forEach(rc => {
-        const rKey = `${rc.grade}/${rc.room}`;
+        const normGrade = normalizeGradeLabel(rc.grade);
+        const normRoom = String(rc.room || '').trim();
+        if (!normGrade || !normRoom) return;
+        const rKey = `${normGrade}/${normRoom}`;
         checkedRooms.add(rKey);
         todayLogs[rKey] = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: 0, checkedBy: rc.checked_by || '' };
     });
 
-    // 2. นำข้อมูล ข ล ส ด (รวมถึง ม กรณีประวัติเดิม) จากตาราง att มานับ
+    // 2. เตรียม Set ของนักเรียนที่ยังศึกษาอยู่ต่อห้อง เพื่อกันข้อมูลเด็กที่ย้ายออกแล้วทำยอดเพี้ยน
+    const activeByRoom = {};
+    (typeof students !== 'undefined' && students ? students : []).forEach(s => {
+        if (String(s.status || '').trim() === 'ออก' || Number(s.no) === 99) return;
+        const rKey = `${s.grade}/${s.room}`;
+        if (!activeByRoom[rKey]) activeByRoom[rKey] = new Set();
+        activeByRoom[rKey].add(normalizeStudentId5(s.studentId));
+    });
+
+    // 3. นำข้อมูล ข ล ส ด (รวมถึง ม กรณีประวัติเดิม) จากตาราง att มานับ
+    const nonPresentIdsByRoom = {};
     (attendanceList || []).forEach(r => {
-        const roomKey = `${r.grade}/${r.room}`;
+        const normGrade = normalizeGradeLabel(r.grade);
+        const normRoom = String(r.room || '').trim();
+        const sId = normalizeStudentId5(r.student_id);
+        if (!normGrade || !normRoom || !sId) return;
+        const roomKey = `${normGrade}/${normRoom}`;
         if (!todayLogs[roomKey]) {
             todayLogs[roomKey] = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: 0 };
             checkedRooms.add(roomKey);
         }
         const st = translateAbbreviationToStatus(r.status);
+        todayLogsDetails[sId] = st;
+
+        const roomSet = activeByRoom[roomKey];
+        if (roomSet && roomSet.size > 0 && !roomSet.has(sId)) return;
+
         if (st === 'ลา') todayLogs[roomKey].Leave++;
         else if (st === 'ขาด') todayLogs[roomKey].Absent++;
         else if (st === 'สาย') todayLogs[roomKey].Late++;
         else if (st === 'โดด') todayLogs[roomKey].Cut++;
         else if (st === 'มา') todayLogs[roomKey].Present++;
-        
-        todayLogsDetails[r.student_id] = st;
+
+        if (st !== 'มา') {
+            if (!nonPresentIdsByRoom[roomKey]) nonPresentIdsByRoom[roomKey] = new Set();
+            nonPresentIdsByRoom[roomKey].add(sId);
+        }
     });
 
-    // 3. สำหรับทุกห้องที่ถูกเช็คแล้ว คำนวณยอด "มา" (Present) อัตโนมัติ: จำนวนเด็กทั้งหมด - ยอดที่ไม่มา
+    // 4. สำหรับทุกห้องที่ถูกเช็คแล้ว คำนวณยอด "มา" (Present) อัตโนมัติ: จำนวนเด็กทั้งหมด - ยอดที่ไม่มาจริง
     checkedRooms.forEach(roomKey => {
         const parts = roomKey.split('/');
         const g = parts[0];
         const rm = parts[1];
-        const roomStudents = (typeof students !== 'undefined' && students) ? students.filter(s => s.grade === g && s.room === rm && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99) : [];
+        const roomStudents = (typeof students !== 'undefined' && students)
+            ? students.filter(s => s.grade === g && s.room === rm && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99)
+            : [];
         const totalInRoom = roomStudents.length;
 
-        const nonPresentCount = (todayLogs[roomKey].Leave || 0) + (todayLogs[roomKey].Absent || 0) + 
-                                (todayLogs[roomKey].Late || 0) + (todayLogs[roomKey].Cut || 0);
-        
-        if (todayLogs[roomKey].Present === 0 && nonPresentCount < totalInRoom) {
+        const nonPresentCount = nonPresentIdsByRoom[roomKey]
+            ? nonPresentIdsByRoom[roomKey].size
+            : ((todayLogs[roomKey].Leave || 0) + (todayLogs[roomKey].Absent || 0) +
+               (todayLogs[roomKey].Late || 0) + (todayLogs[roomKey].Cut || 0));
+
+        if (totalInRoom > 0) {
             todayLogs[roomKey].Present = Math.max(0, totalInRoom - nonPresentCount);
         }
         todayLogs[roomKey].Total = totalInRoom;
@@ -341,102 +536,64 @@ async function loadInitialData() {
     
     try {
         const [
-            studentsRes,
+            stdRows,
             holidaysRes,
             usersRes,
             roomChecksRes,
             attendanceRes,
-            pk8Res,
-            pk9Res,
-            exemptionsRes
+            pk8Rows,
+            pk9Rows,
+            exmRows
         ] = await Promise.all([
-            db.from('std').select('student_id, grade, room, no, full_name, status').order('grade').order('room').order('no'),
+            fetchAllSupabaseRows(db, 'std', 'student_id, grade, room, no, full_name, status', ['grade', 'room', 'no', 'student_id']),
             db.from('hol').select('*').order('date'),
             db.from('usr').select('*').order('name'),
             db.from('room_checks').select('*').eq('date', currentCheckingDate),
             db.from('att').select('*').eq('date', currentCheckingDate),
-            db.from('pk8').select('*'),
-            db.from('pk9').select('*'),
-            db.from('exm').select('*')
+            fetchAllSupabaseRows(db, 'pk8', '*', ['student_id', 'notice_count']),
+            fetchAllSupabaseRows(db, 'pk9', '*', ['student_id', 'notice_count']),
+            fetchAllSupabaseRows(db, 'exm', '*', ['student_id', 'type'])
         ]);
+
+        if (holidaysRes.error) throw holidaysRes.error;
+        if (usersRes.error) throw usersRes.error;
+        if (roomChecksRes.error) throw roomChecksRes.error;
+        if (attendanceRes.error) throw attendanceRes.error;
         
         // 1. Students (std) - โครงสร้างสรุปห้องเรียนสำหรับหน้าแรก (คัดกรองเฉพาะเด็กที่ยังศึกษาอยู่ ไม่รวมคนที่ 'ออก')
-        const activeData = (studentsRes.data || []).filter(r => String(r.status || '').trim() !== 'ออก' && Number(r.no) !== 99);
+        const activeData = (stdRows || []).filter(r => String(r.status || '').trim() !== 'ออก' && Number(r.no) !== 99);
         students = activeData.map(r => ({
-            studentId: String(r.student_id),
-            grade: String(r.grade || '').trim().startsWith('ม.') ? String(r.grade).trim() : 'ม.' + String(r.grade || '').trim(),
-            room: r.room,
-            no: parseInt(r.no, 10) || r.no,
+            studentId: normalizeStudentId5(r.student_id),
+            grade: normalizeGradeLabel(r.grade),
+            room: String(r.room || '').trim(),
+            no: (r.no === 0 || r.no === '0') ? 0 : (parseInt(r.no, 10) || r.no),
             fullName: r.full_name || "",
             gender: '1',
             status: r.status
         }));
+        window.isAllStudentsLoaded = true;
+        const allRooms = [...new Set(students.map(s => `${s.grade}/${s.room}`))];
+        window.roomStudentsCache = {};
+        allRooms.forEach(rk => { window.roomStudentsCache[rk] = true; });
         
         // 2. Holidays (hol)
         holidays = (holidaysRes.data || []).map(h => ({ date: h.date, name: h.name }));
         
         // 3. Users (usr)
+        usersDbLoaded = true;
         users = (usersRes.data || []).map((u, idx) => ({
             code: u.code || ('T' + String(idx + 1).padStart(3, '0')),
             name: u.name,
             pin: u.pin,
-            role: u.role || 'TEACHER',
+            role: normalizeRoleUpper(u.role) || 'TEACHER',
             hasPin: !!u.pin
         }));
         
         // 4. Today Attendance Logs (room_checks + att)
-        populateTodayAttendance(roomChecksRes ? roomChecksRes.data : [], attendanceRes ? attendanceRes.data : []);
+        populateTodayAttendance(roomChecksRes.data || [], attendanceRes.data || []);
         
-        // 5. At Risk Tracking Cache (pk8 & pk9)
-        const combinedTrackingRows = [
-            ...((pk8Res && pk8Res.data) || []).map(r => ({ ...r, doc_type: 'ป.ค.8' })),
-            ...((pk9Res && pk9Res.data) || []).map(r => ({ ...r, doc_type: 'ป.ค.9' }))
-        ];
-        atRiskTeachersCache = {};
-        documentsData = combinedTrackingRows.map(t => ({
-            studentId: String(t.student_id),
-            documentType: `${t.doc_type}_ครั้งที่${t.notice_count}`,
-            signatureBase64: t.parent_sign || ''
-        }));
-
-        combinedTrackingRows.forEach(t => {
-            const hrTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.hr_name || u.name === t.hr_name) : null;
-            const saTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.sa_name || u.name === t.sa_name) : null;
-            const sId = String(t.student_id).trim();
-            const dType = String(t.doc_type).trim();
-            const nCount = parseInt(t.notice_count) || 1;
-            const cacheItem = {
-                studentId: sId,
-                docType: dType,
-                noticeCount: nCount,
-                hr: hrTeacher ? hrTeacher.name : (t.hr_name || ''),
-                sa: saTeacher ? saTeacher.name : (t.sa_name || ''),
-                parentName: t.parent_name || '',
-                docDate: t.doc_date || '',
-                reason: t.reason || '',
-                hrSign: t.hr_sign || '',
-                saSign: t.sa_sign || '',
-                parentSign: t.parent_sign || '',
-                signatureBase64: t.parent_sign || ''
-            };
-            atRiskTeachersCache[`${sId}|${dType}|ครั้งที่${nCount}`] = cacheItem;
-            atRiskTeachersCache[`${sId}|${dType}|${nCount}`] = cacheItem;
-            atRiskTeachersCache[`${sId}|${dType}_ครั้งที่${nCount}`] = cacheItem;
-        });
-        
-        // 6. Exemptions Cache (exm)
-        exemptionsCache = {};
-        (exemptionsRes.data || []).forEach(e => {
-            const st = (typeof students !== 'undefined' && students) ? students.find(s => s.studentId === e.student_id) : null;
-            exemptionsCache[e.student_id] = {
-                studentId: e.student_id,
-                studentName: st ? st.fullName : e.student_id,
-                fullName: st ? st.fullName : e.student_id,
-                gradeRoom: st ? `${st.grade}/${st.room}` : '-',
-                type: e.type || 'ทั้งหมด',
-                reason: e.reason || ''
-            };
-        });
+        // 5 & 6. At Risk Tracking & Exemptions Caches
+        applyTrackingAndExemptionCaches(pk8Rows, pk9Rows, exmRows);
         
         // 7. PK11 Records (แยกไปจัดการที่หน้า pk11.html แล้ว เพื่อเพิ่มความเร็วหน้าแรก)
         window.pk11Records = window.pk11Records || [];
@@ -464,7 +621,7 @@ async function loadInitialData() {
                     isAtRiskDataLoaded = true;
                     if (typeof updateAtRiskNoticeInTab === 'function') updateAtRiskNoticeInTab();
                 }
-            });
+            }).catch(err => console.warn("Prefetch stats skipped:", err));
         }, 100);
     } catch (dbErr) {
         console.error("Supabase loadInitialData error:", dbErr);
@@ -479,8 +636,11 @@ window.roomStudentsCache = window.roomStudentsCache || {};
 window.isAllStudentsLoaded = false;
 
 async function ensureRoomStudentsLoaded(grade, room) {
-    const roomKey = `${grade}/${room}`;
-    const existingWithNames = students.filter(s => s.grade === grade && s.room === room && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
+    const normGrade = normalizeGradeLabel(grade);
+    const normRoom = String(room || '').trim();
+    const rawGradeNum = normGrade.replace(/^ม\.?\s*/, '');
+    const roomKey = `${normGrade}/${normRoom}`;
+    const existingWithNames = students.filter(s => s.grade === normGrade && s.room === normRoom && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
     if (window.roomStudentsCache[roomKey] && existingWithNames.length > 0) {
         return existingWithNames;
     }
@@ -489,21 +649,24 @@ async function ensureRoomStudentsLoaded(grade, room) {
     if (!db) return existingWithNames;
 
     try {
+        const gradeVariants = rawGradeNum ? [normGrade, rawGradeNum] : [normGrade];
         const { data, error } = await db.from('std')
             .select('*')
-            .eq('grade', grade)
-            .eq('room', room)
+            .in('grade', gradeVariants)
+            .eq('room', normRoom)
             .order('no');
 
-        if (!error && data && data.length > 0) {
+        if (error) throw error;
+
+        if (data) {
             const activeData = data.filter(r => String(r.status || '').trim() !== 'ออก' && Number(r.no) !== 99);
             const loadedList = activeData.map(r => {
                 let s = {
-                    studentId: String(r.student_id),
-                    grade: r.grade,
-                    room: r.room,
-                    no: parseInt(r.no, 10) || r.no,
-                    fullName: r.full_name,
+                    studentId: normalizeStudentId5(r.student_id),
+                    grade: normalizeGradeLabel(r.grade),
+                    room: String(r.room || '').trim(),
+                    no: (r.no === 0 || r.no === '0') ? 0 : (parseInt(r.no, 10) || r.no),
+                    fullName: r.full_name || "",
                     gender: r.gender || '1',
                     status: r.status
                 };
@@ -513,7 +676,7 @@ async function ensureRoomStudentsLoaded(grade, room) {
             // ลบเด็กของห้องนี้ที่ไม่อยู่ใน activeData หรือมีสถานะ 'ออก' ออกจากตัวแปร students
             const activeIds = new Set(loadedList.map(s => String(s.studentId)));
             students = students.filter(s => {
-                if (s.grade === grade && s.room === room) {
+                if (s.grade === normGrade && s.room === normRoom) {
                     return activeIds.has(String(s.studentId));
                 }
                 return true;
@@ -544,16 +707,16 @@ async function loadAllStudentsIfNeeded() {
     const db = getSupabase();
     if (db) {
         try {
-            const { data, error } = await db.from('std').select('*').order('grade').order('room').order('no');
-            if (!error && data && data.length > 0) {
+            const data = await fetchAllSupabaseRows(db, 'std', '*', ['grade', 'room', 'no', 'student_id']);
+            if (data && data.length > 0) {
                 const activeData = data.filter(r => String(r.status || '').trim() !== 'ออก' && Number(r.no) !== 99);
                 students = activeData.map(r => {
                     let s = {
-                        studentId: String(r.student_id),
-                        grade: r.grade,
-                        room: r.room,
-                        no: parseInt(r.no, 10) || r.no,
-                        fullName: r.full_name,
+                        studentId: normalizeStudentId5(r.student_id),
+                        grade: normalizeGradeLabel(r.grade),
+                        room: String(r.room || '').trim(),
+                        no: (r.no === 0 || r.no === '0') ? 0 : (parseInt(r.no, 10) || r.no),
+                        fullName: r.full_name || "",
                         gender: r.gender || '1',
                         status: r.status
                     };
@@ -570,79 +733,46 @@ async function loadAllStudentsIfNeeded() {
     return students;
 }
 
+let isDeferredDataLoaded = false;
 let deferredDataPromise = null;
 async function fetchDeferredDataOnce(forceFresh = false) {
+    if (isDeferredDataLoaded && !forceFresh) return;
+    if (deferredDataPromise && !forceFresh) return deferredDataPromise;
     const db = getSupabase();
-    if (db) {
+    if (!db) return;
+
+    deferredDataPromise = (async () => {
         try {
-            const [pk8Res, pk9Res, exemptionsRes] = await Promise.all([
-                db.from('pk8').select('*'),
-                db.from('pk9').select('*'),
-                db.from('exm').select('*')
+            const [pk8Rows, pk9Rows, exmRows] = await Promise.all([
+                fetchAllSupabaseRows(db, 'pk8', '*', ['student_id', 'notice_count']),
+                fetchAllSupabaseRows(db, 'pk9', '*', ['student_id', 'notice_count']),
+                fetchAllSupabaseRows(db, 'exm', '*', ['student_id', 'type'])
             ]);
-            const combinedTrackingRows = [
-                ...((pk8Res && pk8Res.data) || []).map(r => ({ ...r, doc_type: 'ป.ค.8' })),
-                ...((pk9Res && pk9Res.data) || []).map(r => ({ ...r, doc_type: 'ป.ค.9' }))
-            ];
-            atRiskTeachersCache = {};
-            documentsData = combinedTrackingRows.map(t => ({
-                studentId: String(t.student_id),
-                documentType: `${t.doc_type}_ครั้งที่${t.notice_count}`,
-                signatureBase64: t.parent_sign || ''
-            }));
-            combinedTrackingRows.forEach(t => {
-                const hrTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.hr_name || u.name === t.hr_name) : null;
-                const saTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.code === t.sa_name || u.name === t.sa_name) : null;
-                const sId = String(t.student_id).trim();
-                const dType = String(t.doc_type).trim();
-                const nCount = parseInt(t.notice_count) || 1;
-                const cacheItem = {
-                    studentId: sId,
-                    docType: dType,
-                    noticeCount: nCount,
-                    hr: hrTeacher ? hrTeacher.name : (t.hr_name || ''),
-                    sa: saTeacher ? saTeacher.name : (t.sa_name || ''),
-                    parentName: t.parent_name || '',
-                    docDate: t.doc_date || '',
-                    reason: t.reason || '',
-                    hrSign: t.hr_sign || '',
-                    saSign: t.sa_sign || '',
-                    parentSign: t.parent_sign || '',
-                    signatureBase64: t.parent_sign || ''
-                };
-                atRiskTeachersCache[`${sId}|${dType}|ครั้งที่${nCount}`] = cacheItem;
-                atRiskTeachersCache[`${sId}|${dType}|${nCount}`] = cacheItem;
-                atRiskTeachersCache[`${sId}|${dType}_ครั้งที่${nCount}`] = cacheItem;
-            });
-            exemptionsCache = {};
-            (exemptionsRes.data || []).forEach(e => {
-                const st = (typeof students !== 'undefined' && students) ? students.find(s => s.studentId === e.student_id) : null;
-                exemptionsCache[e.student_id] = {
-                    studentId: e.student_id,
-                    studentName: st ? st.fullName : e.student_id,
-                    fullName: st ? st.fullName : e.student_id,
-                    gradeRoom: st ? `${st.grade}/${st.room}` : '-',
-                    type: e.type || 'ทั้งหมด',
-                    reason: e.reason || ''
-                };
-            });
+            applyTrackingAndExemptionCaches(pk8Rows, pk9Rows, exmRows);
             isDeferredDataLoaded = true;
             populateTeacherDropdowns();
-            return;
         } catch (e) {
             console.warn("Supabase deferred data warning:", e);
+            throw e;
+        } finally {
+            deferredDataPromise = null;
         }
-    }
+    })();
+    return deferredDataPromise;
 }
 
-async function fetchAllSupabaseRows(db, table, select = '*', orderCol = 'date', secondaryOrderCol = null) {
+async function fetchAllSupabaseRows(db, table, select = '*', orderCols = ['date'], secondaryOrderCol = null) {
     let allRows = [];
     let from = 0;
     const pageSize = 1000;
+    const cols = Array.isArray(orderCols) ? orderCols.filter(Boolean) : [orderCols].filter(Boolean);
+    if (secondaryOrderCol) cols.push(secondaryOrderCol);
+
     while (true) {
         let query = db.from(table).select(select).range(from, from + pageSize - 1);
-        if (orderCol) query = query.order(orderCol, { ascending: true });
-        if (secondaryOrderCol) query = query.order(secondaryOrderCol, { ascending: true });
+        cols.forEach(col => {
+            query = query.order(col, { ascending: true });
+        });
         const { data, error } = await query;
         if (error) throw error;
         if (!data || data.length === 0) break;
@@ -656,44 +786,45 @@ async function fetchAllSupabaseRows(db, table, select = '*', orderCol = 'date', 
 async function fetchStatsDataOnce(forceFresh = false) {
     if (allStatsData && allStatsData.dates && !forceFresh) return;
     const db = getSupabase();
-    if (!db) return;
+    if (!db) throw new Error("ไม่พบการเชื่อมต่อฐานข้อมูล Supabase");
     
     try {
-        let roomCheckRows = [];
-        try {
-            roomCheckRows = await fetchAllSupabaseRows(db, 'room_checks', 'date,grade,room,checked_by', 'date', 'grade');
-        } catch (rcErr) {
-            console.warn("room_checks query fallback:", rcErr);
-        }
-
-        const rows = await fetchAllSupabaseRows(db, 'att', 'date,student_id,status,grade,room', 'date', 'student_id');
+        const [roomCheckRows, rows] = await Promise.all([
+            fetchAllSupabaseRows(db, 'room_checks', 'date,grade,room,checked_by', ['date', 'grade', 'room']),
+            fetchAllSupabaseRows(db, 'att', 'date,student_id,status,grade,room', ['date', 'student_id'])
+        ]);
         const logs = [];
         const datesSet = new Set();
         const monthsSet = new Set();
         const roomChecksSet = new Set();
 
         (roomCheckRows || []).forEach(rc => {
-            if (rc.date) {
+            if (rc.date && rc.grade && rc.room) {
+                const normGrade = normalizeGradeLabel(rc.grade);
+                const normRoom = String(rc.room || '').trim();
                 datesSet.add(rc.date);
                 monthsSet.add(rc.date.substring(0, 7));
-                roomChecksSet.add(`${rc.date}_${rc.grade}/${rc.room}`);
+                roomChecksSet.add(`${rc.date}_${normGrade}/${normRoom}`);
             }
         });
         
         (rows || []).forEach(r => {
             const dateStr = r.date;
             if (!dateStr) return;
+            const normId = normalizeStudentId5(r.student_id);
+            const normGrade = normalizeGradeLabel(r.grade);
+            const normRoom = String(r.room || '').trim();
             datesSet.add(dateStr);
             monthsSet.add(dateStr.substring(0, 7));
-            roomChecksSet.add(`${dateStr}_${r.grade}/${r.room}`);
-            const st = (typeof students !== 'undefined' && students) ? students.find(s => s.studentId === r.student_id) : null;
+            roomChecksSet.add(`${dateStr}_${normGrade}/${normRoom}`);
+            const st = (typeof students !== 'undefined' && students) ? students.find(s => s.studentId === normId) : null;
             logs.push({
                 date: dateStr,
-                studentId: r.student_id,
+                studentId: normId,
                 name: st ? st.fullName : '',
-                room: (st && st.grade) ? `${st.grade}/${st.room}` : `${r.grade}/${r.room}`,
-                grade: (st && st.grade) ? st.grade : r.grade,
-                roomNo: (st && st.room) ? st.room : r.room,
+                room: (st && st.grade) ? `${st.grade}/${st.room}` : `${normGrade}/${normRoom}`,
+                grade: (st && st.grade) ? st.grade : normGrade,
+                roomNo: (st && st.room) ? st.room : normRoom,
                 status: translateAbbreviationToStatus(r.status)
             });
         });
@@ -709,6 +840,7 @@ async function fetchStatsDataOnce(forceFresh = false) {
         if (typeof calculateOverallStats === 'function') calculateOverallStats();
     } catch (e) {
         console.warn("Supabase stats load warning:", e);
+        throw e;
     }
 }
 
@@ -724,8 +856,9 @@ function populateTeacherDropdowns() {
     let saOptions = '<option value="">-- เลือกหัวหน้างานกิจการนักเรียน --</option>';
     
     users.forEach(u => {
-        options += `<option value="${u.name}">${u.name}</option>`;
-        saOptions += `<option value="${u.name}">${u.name}</option>`;
+        const safeName = escapeHtml(u.name);
+        options += `<option value="${safeName}">${safeName}</option>`;
+        saOptions += `<option value="${safeName}">${safeName}</option>`;
     });
     
     hrSelect.innerHTML = options;
@@ -959,23 +1092,23 @@ function calculateOverallStats() {
         if (!status) return;
         
         let displayName = s.fullName || (s.no ? `เลขที่ ${s.no}` : s.studentId);
-        let label = `${displayName} (${s.grade}/${s.room})`;
+        let safeLabel = `${escapeHtml(displayName)} (${escapeHtml(s.grade)}/${escapeHtml(s.room)})`;
         
         // ดึงสถิติขาด/สาย รวม
         let totalA = sStats[s.studentId] ? sStats[s.studentId].a : 0;
         let totalL = sStats[s.studentId] ? sStats[s.studentId].l : 0;
         
-        if (status === "มา") presentList.push(label);
-        else if (status === "ลา") leaveList.push(label);
-        else if (status === "โดด") cutList.push({text: label, color: "#8b5cf6"});
+        if (status === "มา") presentList.push(displayName + ` (${s.grade}/${s.room})`);
+        else if (status === "ลา") leaveList.push(displayName + ` (${s.grade}/${s.room})`);
+        else if (status === "โดด") cutList.push({text: safeLabel, color: "#8b5cf6"});
         else if (status === "ขาด") {
-            let itemData = { text: label, color: "#ef4444" };
+            let itemData = { text: safeLabel, color: "#ef4444" };
             if (totalA >= 3) {
                 let noticeCount = totalA >= 9 ? 3 : (totalA >= 6 ? 2 : 1);
                 let docType = "ป.ค.9";
                 let fullDocType = `${docType}_ครั้งที่${noticeCount}`;
                 
-                itemData.text = `${label} <span style="background: #fee2e2; color: #b91c1c; padding: 2px 6px; border-radius: 6px; font-size: 11px; margin-left: 5px; font-weight: bold;">ขาด ${totalA} วัน</span> <span style="background: var(--color-primary); color: white; padding: 2px 8px; border-radius: 12px; font-size: 11px; margin-left: 5px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"><i class="fa-solid fa-file-signature"></i> จัดการเอกสาร</span>`;
+                itemData.text = `${safeLabel} <span style="background: #fee2e2; color: #b91c1c; padding: 2px 6px; border-radius: 6px; font-size: 11px; margin-left: 5px; font-weight: bold;">ขาด ${totalA} วัน</span> <span style="background: var(--color-primary); color: white; padding: 2px 8px; border-radius: 12px; font-size: 11px; margin-left: 5px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"><i class="fa-solid fa-file-signature"></i> จัดการเอกสาร</span>`;
                 itemData.action = () => {
                     handleNoticeClick(s.studentId, s.fullName, `${s.grade}/${s.room}`, docType, fullDocType);
                 };
@@ -983,13 +1116,13 @@ function calculateOverallStats() {
             absentList.push(itemData);
         }
         else if (status === "สาย") {
-            let itemData = { text: label, color: "#f59e0b" };
+            let itemData = { text: safeLabel, color: "#f59e0b" };
             if (totalL >= 3) {
                 let noticeCount = totalL >= 8 ? 3 : (totalL >= 5 ? 2 : 1);
                 let docType = "ป.ค.8";
                 let fullDocType = `${docType}_ครั้งที่${noticeCount}`;
                 
-                itemData.text = `${label} <span style="background: #ffedd5; color: #c2410c; padding: 2px 6px; border-radius: 6px; font-size: 11px; margin-left: 5px; font-weight: bold;">สาย ${totalL} ครั้ง</span> <span style="background: var(--color-primary); color: white; padding: 2px 8px; border-radius: 12px; font-size: 11px; margin-left: 5px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"><i class="fa-solid fa-file-signature"></i> จัดการเอกสาร</span>`;
+                itemData.text = `${safeLabel} <span style="background: #ffedd5; color: #c2410c; padding: 2px 6px; border-radius: 6px; font-size: 11px; margin-left: 5px; font-weight: bold;">สาย ${totalL} ครั้ง</span> <span style="background: var(--color-primary); color: white; padding: 2px 8px; border-radius: 12px; font-size: 11px; margin-left: 5px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"><i class="fa-solid fa-file-signature"></i> จัดการเอกสาร</span>`;
                 itemData.action = () => {
                     handleNoticeClick(s.studentId, s.fullName, `${s.grade}/${s.room}`, docType, fullDocType);
                 };
@@ -1007,7 +1140,7 @@ function calculateOverallStats() {
     const checkedRoomsSorted = Array.from(allRoomsSet).filter(r => todayLogs[r]).sort((a, b) => a.localeCompare(b, 'th', { numeric: true }));
     
     let checkedItems = checkedRoomsSorted.map(r => ({
-        text: `<i class="fa-solid fa-check-circle"></i> ${r}`,
+        text: `<i class="fa-solid fa-check-circle"></i> ${escapeHtml(r)}`,
         color: "#10b981",
         action: () => {
             activeStatusFilter = "ALL";
@@ -1018,7 +1151,7 @@ function calculateOverallStats() {
     }));
     
     let uncheckedItems = uncheckedRooms.map(r => ({
-        text: `<i class="fa-solid fa-circle-xmark"></i> ${r}`,
+        text: `<i class="fa-solid fa-circle-xmark"></i> ${escapeHtml(r)}`,
         color: "#ef4444",
         action: () => {
             activeStatusFilter = "ALL";
@@ -1137,10 +1270,10 @@ function renderRooms() {
         
         if (isCheckedAll) {
             pill.classList.add("status-checked");
-            pill.innerHTML = `<i class="fa-solid fa-check"></i> ${grade}`;
+            pill.innerHTML = `<i class="fa-solid fa-check"></i> ${escapeHtml(grade)}`;
         } else {
             pill.classList.add("status-unchecked");
-            pill.innerHTML = grade;
+            pill.innerHTML = escapeHtml(grade);
         }
         
         gradeFiltersContainer.appendChild(pill);
@@ -1186,27 +1319,28 @@ function renderRooms() {
         card.innerHTML = `
             <div class="room-card-layout">
                 <div class="room-card-info">
-                    <h3 class="room-card-title">ชั้น ${roomInfo.grade}/${roomInfo.room} <span class="room-card-count">(${roomInfo.totalCount} คน)</span></h3>
+                    <h3 class="room-card-title">ชั้น ${escapeHtml(roomInfo.grade)}/${escapeHtml(roomInfo.room)} <span class="room-card-count">(${roomInfo.totalCount} คน)</span></h3>
                     <div class="check-status-badge ${isChecked ? 'checked' : 'unchecked'}">
                         ${isChecked ? 'เช็คแล้ว' : 'ยังไม่เช็ค'}
                     </div>
                 </div>
                 ${donutHtml}
                 <div class="room-stats-pills">
-                <div class="stat-pill stat-m">
-                    <span>มา</span> <strong>${isChecked ? summary.Present : '-'}</strong>
-                </div>
-                <div class="stat-pill stat-l">
-                    <span>ลา</span> <strong>${isChecked ? summary.Leave : '-'}</strong>
-                </div>
-                <div class="stat-pill stat-x">
-                    <span>ขาด</span> <strong>${isChecked ? summary.Absent : '-'}</strong>
-                </div>
-                <div class="stat-pill stat-s">
-                    <span>สาย</span> <strong>${isChecked ? summary.Late : '-'}</strong>
-                </div>
-                <div class="stat-pill stat-d">
-                    <span>โดด</span> <strong>${isChecked ? summary.Cut : '-'}</strong>
+                    <div class="stat-pill stat-m">
+                        <span>มา</span> <strong>${isChecked ? summary.Present : '-'}</strong>
+                    </div>
+                    <div class="stat-pill stat-l">
+                        <span>ลา</span> <strong>${isChecked ? summary.Leave : '-'}</strong>
+                    </div>
+                    <div class="stat-pill stat-x">
+                        <span>ขาด</span> <strong>${isChecked ? summary.Absent : '-'}</strong>
+                    </div>
+                    <div class="stat-pill stat-s">
+                        <span>สาย</span> <strong>${isChecked ? summary.Late : '-'}</strong>
+                    </div>
+                    <div class="stat-pill stat-d">
+                        <span>โดด</span> <strong>${isChecked ? summary.Cut : '-'}</strong>
+                    </div>
                 </div>
             </div>
         `;
@@ -1223,6 +1357,7 @@ function renderRooms() {
  */
 window.switchCheckingDate = async function(newDate, targetGrade = null, targetRoom = null) {
     if (!newDate) return;
+    const reqSeq = ++activeDateSwitchSeq;
     currentCheckingDate = newDate;
     
     // Sync Flatpickr instances
@@ -1245,11 +1380,14 @@ window.switchCheckingDate = async function(newDate, targetGrade = null, targetRo
         setLoader(true);
         try {
             const [roomChecksRes, attendanceRes] = await Promise.all([
-                db.from('room_checks').select('*').eq('date', currentCheckingDate),
-                db.from('att').select('*').eq('date', currentCheckingDate)
+                db.from('room_checks').select('*').eq('date', newDate),
+                db.from('att').select('*').eq('date', newDate)
             ]);
+            if (reqSeq !== activeDateSwitchSeq) return;
+            if (roomChecksRes.error) throw roomChecksRes.error;
+            if (attendanceRes.error) throw attendanceRes.error;
             
-            populateTodayAttendance(roomChecksRes ? roomChecksRes.data : [], attendanceRes ? attendanceRes.data : []);
+            populateTodayAttendance(roomChecksRes.data || [], attendanceRes.data || []);
             
             calculateOverallStats();
             renderRooms();
@@ -1257,13 +1395,17 @@ window.switchCheckingDate = async function(newDate, targetGrade = null, targetRo
             const g = targetGrade || (selectedRoom ? selectedRoom.grade : null);
             const rm = targetRoom || (selectedRoom ? selectedRoom.room : null);
             if (currentView === "attendance-check" && g && rm) {
-                openAttendanceCheck(g, rm);
+                await openAttendanceCheck(g, rm);
             }
         } catch (e) {
-            console.error("switchCheckingDate error:", e);
-            showToast("เกิดข้อผิดพลาดในการโหลดข้อมูลวันที่เลือก", "error");
+            if (reqSeq === activeDateSwitchSeq) {
+                console.error("switchCheckingDate error:", e);
+                showToast("เกิดข้อผิดพลาดในการโหลดข้อมูลวันที่เลือก", "error");
+            }
         } finally {
-            setLoader(false);
+            if (reqSeq === activeDateSwitchSeq) {
+                setLoader(false);
+            }
         }
     }
 };
@@ -1272,8 +1414,12 @@ window.switchCheckingDate = async function(newDate, targetGrade = null, targetRo
  * 3. หน้าลงเช็คชื่อรายห้อง (Check-in View) - ดึงเฉพาะรายชื่อนักเรียนของห้องที่กดเข้ามา (On-Demand)
  */
 async function openAttendanceCheck(grade, room) {
+    const roomSeq = ++activeRoomLoadSeq;
+    grade = normalizeGradeLabel(grade);
+    room = String(room || '').trim();
     selectedRoom = { grade, room };
-    document.getElementById("attendance-title").innerText = `เช็คชื่อชั้น ${grade} ห้อง ${room}`;
+    const attTitleEl = document.getElementById("attendance-title");
+    if (attTitleEl) attTitleEl.innerText = `เช็คชื่อชั้น ${grade} ห้อง ${room}`;
     
     // สลับมาหน้าเช็คชื่อทันที พร้อมแสดง loader ถ้ารายชื่อของห้องนี้ยังไม่เคยโหลด
     switchView("attendance-check");
@@ -1284,40 +1430,56 @@ async function openAttendanceCheck(grade, room) {
         listContainer.innerHTML = `
             <div style="text-align: center; padding: 40px; color: var(--text-muted);">
                 <i class="fa-solid fa-spinner fa-spin" style="font-size: 28px; color: var(--color-primary); margin-bottom: 12px;"></i>
-                <div style="font-size: 14px; font-weight: 600; color: var(--text-main);">กำลังดึงรายชื่อนักเรียนชั้น ${grade}/${room}...</div>
+                <div style="font-size: 14px; font-weight: 600; color: var(--text-main);">กำลังดึงรายชื่อนักเรียนชั้น ${escapeHtml(grade)}/${escapeHtml(room)}...</div>
             </div>
         `;
     }
 
     // ดึงเฉพาะรายชื่อนักเรียนของห้องที่กดเข้ามา
     await ensureRoomStudentsLoaded(grade, room);
+    if (roomSeq !== activeRoomLoadSeq) return;
 
-    // ตั้งค่า Date Picker ภายในหน้าเช็คชื่อ (ปกิทินที่เหมือนหน้าแรก)
+    // ตั้งค่า Date Picker ภายในหน้าเช็คชื่อ (สร้างเพียงครั้งเดียวและซิงค์ค่า)
     const checkingDatePicker = document.getElementById("checking-date-picker");
     if (checkingDatePicker) {
         if (window.flatpickr) {
-            flatpickr(checkingDatePicker, {
-                locale: "th",
-                dateFormat: "Y-m-d",
-                defaultDate: currentCheckingDate,
-                position: "auto center",
-                disableMobile: true,
-                onChange: function(selectedDates, dateStr, instance) {
-                    window.switchCheckingDate(dateStr, grade, room);
-                }
-            });
+            if (!checkingDatePicker._flatpickr) {
+                flatpickr(checkingDatePicker, {
+                    locale: "th",
+                    dateFormat: "Y-m-d",
+                    defaultDate: currentCheckingDate,
+                    position: "auto center",
+                    disableMobile: true,
+                    onChange: function(selectedDates, dateStr) {
+                        const targetG = selectedRoom ? selectedRoom.grade : grade;
+                        const targetR = selectedRoom ? selectedRoom.room : room;
+                        window.switchCheckingDate(dateStr, targetG, targetR);
+                    }
+                });
+            } else {
+                checkingDatePicker._flatpickr.setDate(currentCheckingDate, false);
+            }
             
             const attendanceDatePill = document.getElementById("attendance-date-pill");
             if (attendanceDatePill) {
                 attendanceDatePill.onclick = () => {
-                    checkingDatePicker._flatpickr.open();
+                    if (checkingDatePicker._flatpickr) checkingDatePicker._flatpickr.open();
                 };
             }
         } else {
             checkingDatePicker.value = currentCheckingDate;
             checkingDatePicker.onchange = (e) => {
-                window.switchCheckingDate(e.target.value, grade, room);
+                const targetG = selectedRoom ? selectedRoom.grade : grade;
+                const targetR = selectedRoom ? selectedRoom.room : room;
+                window.switchCheckingDate(e.target.value, targetG, targetR);
             };
+            const attendanceDatePill = document.getElementById("attendance-date-pill");
+            if (attendanceDatePill) {
+                attendanceDatePill.onclick = () => {
+                    if (typeof checkingDatePicker.showPicker === 'function') checkingDatePicker.showPicker();
+                    else checkingDatePicker.click();
+                };
+            }
         }
     }
 
@@ -1384,7 +1546,7 @@ async function openAttendanceCheck(grade, room) {
             <div class="room-card ${isChecked ? 'checked' : ''}" style="margin-bottom: 0; cursor: default;">
                 <div class="room-card-layout">
                     <div class="room-card-info">
-                        <h3 class="room-card-title">ชั้น ${grade}/${room} <span class="room-card-count" style="font-size: 0.85em; font-weight: normal; color: #64748b;">(${studentCount} คน)</span></h3>
+                        <h3 class="room-card-title">ชั้น ${escapeHtml(grade)}/${escapeHtml(room)} <span class="room-card-count" style="font-size: 0.85em; font-weight: normal; color: #64748b;">(${studentCount} คน)</span></h3>
                         <div class="check-status-badge desktop-only ${isChecked ? 'checked' : 'unchecked'}">
                             ${isChecked ? 'เช็คแล้ว' : 'ยังไม่เช็ค'}
                         </div>
@@ -1444,9 +1606,10 @@ async function openAttendanceCheck(grade, room) {
     
     const btnPreview = document.getElementById("btn-preview-from-checking");
     if (btnPreview) {
+        btnPreview.classList.toggle("is-disabled-preview", !isChecked);
         if (isChecked) {
-            btnPreview.style.background = "#6366f1";
-            btnPreview.style.color = "#fff";
+            btnPreview.style.background = "";
+            btnPreview.style.color = "";
             btnPreview.style.border = "none";
             btnPreview.style.opacity = "1";
             btnPreview.innerHTML = '<i class="fa-solid fa-file-lines"></i> สรุป';
@@ -1454,7 +1617,7 @@ async function openAttendanceCheck(grade, room) {
             btnPreview.style.background = "#e5e7eb";
             btnPreview.style.color = "#9ca3af";
             btnPreview.style.border = "1px solid #d1d5db";
-            btnPreview.style.opacity = "0.7";
+            btnPreview.style.opacity = "0.75";
             btnPreview.innerHTML = '<i class="fa-solid fa-file-lines"></i> สรุป';
         }
         
@@ -1508,10 +1671,10 @@ function renderAttendanceStudentsList(recordsToRender) {
         row.id = `student-row-${rec.studentId}`;
         
         row.innerHTML = `
-            <div class="col-num txt-center">${rec.no}</div>
-            <div class="col-name">${rec.fullName}</div>
+            <div class="col-num txt-center">${escapeHtml(rec.no)}</div>
+            <div class="col-name">${escapeHtml(rec.fullName)}</div>
             <div class="col-status-options txt-center">
-                <div class="status-options-group" data-student="${rec.studentId}">
+                <div class="status-options-group" data-student="${escapeHtml(rec.studentId)}">
                     <button class="status-btn ${rec.status === 'มา' ? 'active' : ''}" data-status="มา">มา</button>
                     <button class="status-btn ${rec.status === 'ลา' ? 'active' : ''}" data-status="ลา">ลา</button>
                     <button class="status-btn ${rec.status === 'ขาด' ? 'active' : ''}" data-status="ขาด">ขาด</button>
@@ -1557,6 +1720,7 @@ function updateStudentStatus(studentId, status, buttons, rowElement) {
  * 4. หน้าสรุปพรีวิวการเช็คชื่อแบบ 2 คอลัมน์ (ชาย/หกิง) - ปรับแก้การเรนเดอร์สีสถานะให้ตรงสี
  */
 function showPreviewSummary() {
+    if (!selectedRoom) return;
     const grade = selectedRoom.grade;
     const room = selectedRoom.room;
     
@@ -1569,7 +1733,10 @@ function showPreviewSummary() {
     
     document.getElementById("preview-room-title").innerText = `ชั้น ${grade} ห้อง ${room}`;
     
-    const checkDateObj = new Date(currentCheckingDate);
+    const dParts = String(currentCheckingDate || '').split('-');
+    const checkDateObj = dParts.length === 3
+        ? new Date(parseInt(dParts[0], 10), parseInt(dParts[1], 10) - 1, parseInt(dParts[2], 10))
+        : new Date();
     document.getElementById("preview-date-text").innerText = `วันที่ ${checkDateObj.toLocaleDateString('th-TH', { dateStyle: 'long' })}`;
     
     const summary = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0 };
@@ -1607,8 +1774,8 @@ function showPreviewSummary() {
             item.className = "preview-student-item";
             const statusChar = r.status === "มา" ? "ม" : (r.status === "ขาด" ? "ข" : (r.status === "ลา" ? "ล" : (r.status === "สาย" ? "ส" : "ด")));
             item.innerHTML = `
-                <span class="p-name">${r.no}. ${r.fullName}</span>
-                <span class="p-status ${statusChar}">${r.status}</span>
+                <span class="p-name">${escapeHtml(r.no)}. ${escapeHtml(r.fullName)}</span>
+                <span class="p-status ${statusChar}">${escapeHtml(r.status)}</span>
             `;
             container.appendChild(item);
         });
@@ -1705,12 +1872,16 @@ window.addEventListener('resize', () => {
 });
 
 window.downloadSummaryPreviewImage = async function() {
+    if (isExportingSummary) return;
     const captureArea = document.getElementById("preview-capture-area");
     const scaleWrapper = document.getElementById("preview-scale-wrapper");
     if (!captureArea) return;
     
+    isExportingSummary = true;
     try {
-        await ensurePdfLibrariesLoaded();
+        if (typeof html2canvas === "undefined") {
+            await loadScriptAsync("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
+        }
         setLoader(true);
         
         const prevTransform = scaleWrapper ? scaleWrapper.style.transform : '';
@@ -1726,28 +1897,28 @@ window.downloadSummaryPreviewImage = async function() {
                     scale: 2, 
                     backgroundColor: "#ffffff",
                     useCORS: true,
-                    allowTaint: true
+                    allowTaint: false
                 }).then(canvas => {
                     setLoader(false);
+                    isExportingSummary = false;
                     if (scaleWrapper) {
                         scaleWrapper.style.transform = prevTransform;
                         scaleWrapper.style.marginBottom = prevMargin;
                     }
                     try {
                         const imgData = canvas.toDataURL("image/png");
-                        const grade = selectedRoom ? selectedRoom.grade : '';
+                        const grade = selectedRoom ? normalizeGradeLabel(selectedRoom.grade) : '';
                         const room = selectedRoom ? selectedRoom.room : '';
-                        const safeDate = currentCheckingDate || (typeof window.getLocalDateString === 'function' ? window.getLocalDateString() : new Date().toISOString().slice(0,10));
+                        const safeDate = currentCheckingDate || getLocalDateString();
                         
                         const a = document.createElement("a");
                         a.href = imgData;
-                        a.download = `สรุปเช็คชื่อ_ม${grade}-${room}_${safeDate}.png`;
+                        a.download = `สรุปเช็คชื่อ_${grade}-${room}_${safeDate}.png`;
                         document.body.appendChild(a);
                         a.click();
                         document.body.removeChild(a);
                         showToast("บันทึกรูปภาพสรุปเรียบร้อยแล้ว 📸", "success");
 
-                        // ปิดหน้าต่างพรีวิวอัตโนมัติทันที
                         const modal = document.getElementById("modal-preview-summary");
                         if (modal) modal.classList.remove("active");
 
@@ -1755,12 +1926,12 @@ window.downloadSummaryPreviewImage = async function() {
                         console.error("Canvas Export Error:", err);
                         showToast("ไม่สามารถดาวน์โหลดรูปได้ (กรุณาใช้งานผ่านเว็บโฮสติ้งจริง)", "error");
 
-                        // ปิดหน้าต่างพรีวิวอัตโนมัติ
                         const modal = document.getElementById("modal-preview-summary");
                         if (modal) modal.classList.remove("active");
                     }
                 }).catch(err => {
                     setLoader(false);
+                    isExportingSummary = false;
                     if (scaleWrapper) {
                         scaleWrapper.style.transform = prevTransform;
                         scaleWrapper.style.marginBottom = prevMargin;
@@ -1773,6 +1944,7 @@ window.downloadSummaryPreviewImage = async function() {
                 });
             } else {
                 setLoader(false);
+                isExportingSummary = false;
                 if (scaleWrapper) {
                     scaleWrapper.style.transform = prevTransform;
                     scaleWrapper.style.marginBottom = prevMargin;
@@ -1785,6 +1957,7 @@ window.downloadSummaryPreviewImage = async function() {
         }, 100);
     } catch (e) {
         setLoader(false);
+        isExportingSummary = false;
         showToast("เกิดข้อผิดพลาดในการโหลดระบบสร้างรูปภาพ", "error");
 
         const modal = document.getElementById("modal-preview-summary");
@@ -1795,14 +1968,30 @@ window.downloadSummaryPreviewImage = async function() {
 /**
  * 5. แป้นป้อนรหัสผ่าน PIN 4 หลัก (Keypad)
  */
+function isHighPrivilegeRole(role) {
+    const r = normalizeRoleUpper(role);
+    return r === "ADMIN" || r === "STUDENT_AFFAIRS" || r === "แอดมิน" || r === "กิจการนักเรียน";
+}
+
+function isRoleAuthorizedFor(userRole, requiredRole) {
+    const r = normalizeRoleUpper(userRole);
+    const req = normalizeRoleUpper(requiredRole || "ANY");
+    if (!req || req === "ANY") return true;
+    const isAdmin = r === "ADMIN" || r === "แอดมิน";
+    const isSa = r === "STUDENT_AFFAIRS" || r === "กิจการนักเรียน";
+    if (req === "ADMIN") return isAdmin;
+    if (req === "STUDENT_AFFAIRS" || req === "STUDENT_AFFAIRS_ONLY") {
+        return isAdmin || isSa;
+    }
+    return r === req;
+}
+
 function verifyLoginPin(pin) {
-    const user = users.find(u => String(u.pin) === String(pin));
+    const user = users.find(u => String(u.pin || '').trim() === String(pin || '').trim());
     if (user) {
         loggedInUser = user;
         if (window.SBWK_SESSION) window.SBWK_SESSION.setUser(user);
-        document.getElementById("login-section").classList.add("hidden");
-        document.getElementById("main-app").classList.remove("hidden");
-        showMainApp();
+        updateUserSessionUI();
         showToast(`เข้าสู่ระบบสำเร็จ: คุณครู ${user.name}`);
         return true;
     }
@@ -1811,9 +2000,12 @@ function verifyLoginPin(pin) {
 
 function openPinModal(title, roleRequired, onSuccess) {
     document.getElementById("pin-modal-title").innerText = title;
-    document.getElementById("pin-modal-subtitle").innerText = roleRequired === "ADMIN" ? "กรุณากรอกรหัสผู้ดูแลระบบ" : "กรุณากรอกรหัสผ่านเพื่อยืนยันสิทธิ์";
+    document.getElementById("pin-modal-subtitle").innerText = roleRequired === "ADMIN"
+        ? "กรุณากรอกรหัสผู้ดูแลระบบ"
+        : (roleRequired === "STUDENT_AFFAIRS" || roleRequired === "STUDENT_AFFAIRS_ONLY" ? "กรุณากรอกรหัสแอดมินหรือฝ่ายกิจการนักเรียน" : "กรุณากรอกรหัสผ่านเพื่อยืนยันสิทธิ์");
     document.getElementById("pin-error-message").innerText = "";
     
+    isVerifyingPin = false;
     pinDigits = "";
     pinCallback = onSuccess;
     pinRequiredRole = roleRequired;
@@ -1823,10 +2015,15 @@ function openPinModal(title, roleRequired, onSuccess) {
 }
 
 function handleKeypadPress(key) {
+    if (isVerifyingPin) return;
     const errorMsg = document.getElementById("pin-error-message");
     errorMsg.innerText = "";
     
     if (key === "cancel") {
+        pinDigits = "";
+        pinCallback = null;
+        isVerifyingPin = false;
+        updatePinDots();
         document.getElementById("modal-pin").classList.remove("active");
         return;
     }
@@ -1836,14 +2033,14 @@ function handleKeypadPress(key) {
             pinDigits = pinDigits.slice(0, -1);
         }
     } else {
-        if (pinDigits.length < 4) {
-            pinDigits += key;
+        if (pinDigits.length < 4 && /^[0-9]$/.test(String(key))) {
+            pinDigits += String(key);
         }
     }
     
     updatePinDots();
     
-    if (pinDigits.length === 4) {
+    if (pinDigits.length === 4 && !isVerifyingPin) {
         verifyPinAndRun();
     }
 }
@@ -1860,53 +2057,61 @@ function updatePinDots() {
 }
 
 async function verifyPinAndRun() {
+    if (isVerifyingPin) return;
+    isVerifyingPin = true;
     const errorMsg = document.getElementById("pin-error-message");
-    errorMsg.innerText = "กำลังตรวจสอบรหัส...";
-    
-    if (pinRequiredRole === "NEW_PIN") {
-        document.getElementById("modal-pin").classList.remove("active");
-        if (pinCallback) pinCallback(pinDigits, "New", "TEACHER");
-        return;
-    }
-    
-    // ทำการยืนยันรหัส PIN บนเครื่องจากหน่วยความจำโดยตรง (Local Cache Verification) เพื่อผลการตรวจสอบแบบทันที
-    let matchedUser = users.find(u => String(u.pin).trim() === String(pinDigits).trim());
-    
-    // Master Bypass: ถ้าระบบยังไม่มีผู้ใช้ ให้ใช้รหัส 9999 เข้าแอดมินได้
-    if (!matchedUser && users.length === 0 && pinDigits === "9999") {
-        matchedUser = { name: "System Setup", role: "ADMIN", pin: "9999" };
-    }
-    
-    if (matchedUser) {
-        const userRole = matchedUser.role;
-        const userName = matchedUser.name;
-        
-        let isAuthorized = false;
-        if (pinRequiredRole === "ANY") {
-            isAuthorized = true;
-        } else if (pinRequiredRole === "ADMIN" && userRole === "ADMIN") {
-            isAuthorized = true;
-        } else if (pinRequiredRole === "STUDENT_AFFAIRS" && (userRole === "ADMIN" || userRole === "STUDENT_AFFAIRS" || userRole === "กิจการนักเรียน")) {
-            isAuthorized = true;
-        } else if (pinRequiredRole === "STUDENT_AFFAIRS_ONLY" && (userRole === "STUDENT_AFFAIRS" || userRole === "ADMIN" || userRole === "กิจการนักเรียน")) {
-            isAuthorized = true;
+    if (errorMsg) errorMsg.innerText = "กำลังตรวจสอบรหัส...";
+
+    try {
+        const enteredPin = pinDigits;
+
+        if (pinRequiredRole === "NEW_PIN") {
+            const cb = pinCallback;
+            pinDigits = "";
+            pinCallback = null;
+            updatePinDots();
+            document.getElementById("modal-pin").classList.remove("active");
+            if (cb) await cb(enteredPin, "New", "TEACHER");
+            return;
         }
         
-        if (isAuthorized) {
-            loggedInUser = matchedUser; // Set global session
-            if (window.SBWK_SESSION) window.SBWK_SESSION.setUser(matchedUser);
-            updateUserSessionUI();
-            document.getElementById("modal-pin").classList.remove("active");
-            if (pinCallback) pinCallback(pinDigits, userName, userRole);
+        // ตรวจสอบจาก cache ที่โหลดสำเร็จ
+        let matchedUser = users.find(u => String(u.pin || '').trim() === String(enteredPin).trim());
+        
+        // Master Bypass: ใช้รหัส 9999 ได้เฉพาะเมื่อโหลดตาราง usr สำเร็จแล้วและไม่มีผู้ใช้งานในฐานข้อมูลจริงเท่านั้น
+        if (!matchedUser && usersDbLoaded && users.length === 0 && enteredPin === "9999") {
+            matchedUser = { name: "System Setup", role: "ADMIN", pin: "9999" };
+        }
+        
+        if (matchedUser) {
+            const userRole = normalizeRoleUpper(matchedUser.role) || 'TEACHER';
+            const userName = matchedUser.name || '';
+            const isAuthorized = isRoleAuthorizedFor(matchedUser.role, pinRequiredRole);
+            
+            if (isAuthorized) {
+                loggedInUser = { ...matchedUser, role: userRole };
+                if (userRole === "ADMIN") authenticatedAdminPin = enteredPin;
+                if (window.SBWK_SESSION) window.SBWK_SESSION.setUser(loggedInUser);
+                updateUserSessionUI();
+
+                const cb = pinCallback;
+                pinDigits = "";
+                pinCallback = null;
+                updatePinDots();
+                document.getElementById("modal-pin").classList.remove("active");
+                if (cb) await cb(enteredPin, userName, userRole);
+            } else {
+                if (errorMsg) errorMsg.innerText = "รหัสนี้ไม่มีสิทธิ์สำหรับเมนูนี้ กรุณาใช้รหัสผู้มีสิทธิ์";
+                pinDigits = "";
+                updatePinDots();
+            }
         } else {
-            errorMsg.innerText = "คุณไม่มีสิทธิ์ในการดำเนินรายการนี้";
+            if (errorMsg) errorMsg.innerText = usersDbLoaded ? "รหัส PIN ผิดพลาด กรุณาลองใหม่" : "ไม่สามารถโหลดรายชื่อผู้ใช้จากระบบได้";
             pinDigits = "";
             updatePinDots();
         }
-    } else {
-        errorMsg.innerText = "รหัส PIN ผิดพลาด กรุณาลองใหม่";
-        pinDigits = "";
-        updatePinDots();
+    } finally {
+        isVerifyingPin = false;
     }
 }
 
@@ -1914,21 +2119,11 @@ async function verifyPinAndRun() {
 
 window.requestLogin = function(roleRequired = "ANY", callback = null) {
     if (loggedInUser) {
-        let isAuthorized = false;
-        const userRole = loggedInUser.role;
-        if (roleRequired === "ANY") isAuthorized = true;
-        else if (roleRequired === "ADMIN" && userRole === "ADMIN") isAuthorized = true;
-        else if (roleRequired === "STUDENT_AFFAIRS" && (userRole === "ADMIN" || userRole === "STUDENT_AFFAIRS" || userRole === "กิจการนักเรียน")) isAuthorized = true;
-        else if (roleRequired === "STUDENT_AFFAIRS_ONLY" && (userRole === "STUDENT_AFFAIRS" || userRole === "ADMIN" || userRole === "กิจการนักเรียน")) isAuthorized = true;
-        
-        if (isAuthorized) {
-            if (callback) callback(loggedInUser.pin, loggedInUser.name, loggedInUser.role);
+        if (isRoleAuthorizedFor(loggedInUser.role, roleRequired)) {
+            if (callback) callback(loggedInUser.pin, loggedInUser.name, normalizeRoleUpper(loggedInUser.role));
         } else {
-            if (typeof showToast === 'function') {
-                showToast("คุณไม่มีสิทธิ์ในการดำเนินรายการนี้ (เฉพาะแอดมินหรือฝ่ายกิจการฯ เท่านั้น)", "error");
-            } else {
-                alert("คุณไม่มีสิทธิ์ในการดำเนินรายการนี้");
-            }
+            // สลับบัญชีได้ทันทีโดยไม่ต้องกดออกจากระบบก่อน เพิ่มความสะดวกในการใช้เครื่องร่วมกัน
+            openPinModal("สลับผู้ใช้ / ยืนยันสิทธิ์", roleRequired, callback);
         }
     } else {
         openPinModal("กรุณาเข้าสู่ระบบ", roleRequired, callback);
@@ -1939,41 +2134,40 @@ window.updateUserSessionUI = function() {
     const loggedOutSpan = document.getElementById('session-logged-out');
     const loggedInSpan = document.getElementById('session-logged-in');
     if (loggedInUser) {
-        if(loggedOutSpan) loggedOutSpan.style.display = 'none';
-        if(loggedInSpan) {
+        if (loggedOutSpan) loggedOutSpan.style.display = 'none';
+        if (loggedInSpan) {
             loggedInSpan.style.display = 'inline-flex';
-            let shortName = loggedInUser.name;
-            // Remove common Thai prefixes
+            let shortName = String(loggedInUser.name || 'ผู้ใช้งาน');
             shortName = shortName.replace(/^(นาย|นางสาว|นาง|ด\.ช\.|ด\.ญ\.|คุณครู|ครู)\s*/, '');
-            // Get only the first name (before space)
-            shortName = shortName.split(/\s+/)[0];
-            document.getElementById('user-session-name').innerText = shortName;
+            shortName = shortName.split(/\s+/)[0] || shortName;
+            const nameEl = document.getElementById('user-session-name');
+            if (nameEl) nameEl.innerText = shortName;
         }
     } else {
-        if(loggedOutSpan) loggedOutSpan.style.display = 'inline-flex';
-        if(loggedInSpan) loggedInSpan.style.display = 'none';
+        if (loggedOutSpan) loggedOutSpan.style.display = 'inline-flex';
+        if (loggedInSpan) loggedInSpan.style.display = 'none';
     }
 };
 
 window.logout = function() {
     loggedInUser = null;
+    authenticatedAdminPin = null;
     if (window.SBWK_SESSION) window.SBWK_SESSION.clearUser();
     sessionStorage.removeItem("sbwk_admin_auth");
     sessionStorage.removeItem("sbwk_admin_user");
+    sessionStorage.removeItem("sbwk_admin_pin");
     updateUserSessionUI();
     showToast("ออกจากระบบเรียบร้อยแล้ว");
 };
 
 window.triggerAdminFlow = function(e) {
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
-    if (sessionStorage.getItem("sbwk_admin_auth") === "true") {
-        window.location.href = "admin.html";
-        return;
-    }
-    requestLogin("ADMIN", (pin, name) => {
-        if (window.SBWK_SESSION) window.SBWK_SESSION.setUser({ name: name || "Admin", role: "ADMIN", pin: pin });
+    requestLogin("ADMIN", (pinCode, userName) => {
+        authenticatedAdminPin = pinCode;
+        if (window.SBWK_SESSION) window.SBWK_SESSION.setUser({ name: userName || "Admin", role: "ADMIN", pin: pinCode });
         sessionStorage.setItem("sbwk_admin_auth", "true");
-        sessionStorage.setItem("sbwk_admin_user", name || "Admin");
+        sessionStorage.setItem("sbwk_admin_user", userName || "Admin");
+        sessionStorage.setItem("sbwk_admin_pin", pinCode || "");
         window.location.href = "admin.html";
     });
 };
@@ -1982,97 +2176,142 @@ window.triggerAdminFlow = function(e) {
  * 6. บันทึกเช็คชื่อไปยัง Supabase Database และ Google Sheets
  */
 async function saveAttendanceToSheet(pinCode, teacherName) {
-    showToast(`บันทึกการเช็คชื่อห้อง ${selectedRoom.grade}/${selectedRoom.room} เรียบร้อย ⚡`);
-    
-    // อัปเดตข้อมูลภาพรวมรายห้องลง State วันนี้เพื่อสะท้อนหน้าแรก
-    const summary = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: attendanceRecords.length };
-    attendanceRecords.forEach(r => {
-        if (r.status === "มา") summary.Present++;
-        else if (r.status === "ลา") summary.Leave++;
-        else if (r.status === "ขาด") summary.Absent++;
-        else if (r.status === "สาย") summary.Late++;
-        else if (r.status === "โดด") summary.Cut++;
-        
-        // บันทึกสถานะรายบุคคลลง todayLogsDetails ทันทีเพื่อให้ค้างสถานะเวลาเปิดใหม่
-        todayLogsDetails[r.studentId] = r.status;
-        isAtRiskDataLoaded = false;
-        
-        // บวกสถานะเข้าสถิติย้อนหลังในแรมโดยตรง
-        if (allStatsData) {
-            const fullRoom = `${selectedRoom.grade}/${selectedRoom.room}`;
-            let existing = allStatsData.logs.find(log => log.studentId === r.studentId && log.date === currentCheckingDate);
-            if (existing) {
-                existing.status = r.status;
-            } else {
-                allStatsData.logs.push({
-                    date: currentCheckingDate,
-                    studentId: r.studentId,
-                    name: r.fullName,
-                    room: fullRoom,
-                    status: r.status
-                });
-            }
-        }
-    });
-    
-    // บันทึกห้องที่เช็คใน allStatsData.roomChecks
-    if (allStatsData) {
-        if (!allStatsData.roomChecks) allStatsData.roomChecks = new Set();
-        allStatsData.roomChecks.add(`${currentCheckingDate}_${selectedRoom.grade}/${selectedRoom.room}`);
+    if (isSavingAttendance) return;
+    if (!selectedRoom) {
+        showToast("กรุณาเลือกห้องเรียนก่อนบันทึก", "error");
+        return;
     }
-    
-    // เพิ่มวันที่ในคอลเลกชันวันที่สถิติในแรมหากยังไม่มี
-    if (allStatsData && !allStatsData.dates.includes(currentCheckingDate)) {
-        allStatsData.dates.push(currentCheckingDate);
-        allStatsData.dates.sort();
-    }
-    
-    todayLogs[`${selectedRoom.grade}/${selectedRoom.room}`] = summary;
-    
-    calculateOverallStats();
-    renderRooms();
-    showPreviewSummary();
-    
-    // บันทึกลง Supabase Database ด้วยระบบประหยัดข้อมูล Sparse (ข ล ส ด) + room_checks
+
     const db = getSupabase();
-    if (db) {
-        try {
-            // 1. บันทึก/อัปเดตสถานะห้องว่าเช็คแล้วใน room_checks
-            const roomCheckData = {
-                date: currentCheckingDate,
-                grade: selectedRoom.grade,
-                room: selectedRoom.room,
-                checked_by: teacherName || (loggedInUser ? loggedInUser.name : ''),
-                updated_at: new Date().toISOString()
-            };
-            await db.from('room_checks').upsert(roomCheckData, { onConflict: 'date,grade,room' });
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return;
+    }
 
-            // 2. ล้างข้อมูล ข ล ส ด เดิมของห้องนี้ในวันนั้น เพื่อป้องกันสถานะเก่าตกค้าง (เช่น เช็ค ขาด แล้วเปลี่ยนเป็น มา)
-            await db.from('att').delete().match({
-                date: currentCheckingDate,
-                grade: selectedRoom.grade,
-                room: selectedRoom.room
-            });
+    const targetRoom = { grade: normalizeGradeLabel(selectedRoom.grade), room: String(selectedRoom.room || '').trim() };
+    const targetDate = currentCheckingDate;
+    const recordsSnapshot = (attendanceRecords || []).map(r => ({
+        ...r,
+        studentId: normalizeStudentId5(r.studentId)
+    }));
+    const checkerName = teacherName || (loggedInUser ? loggedInUser.name : '');
 
-            // 3. กรองเฉพาะคนที่เป็น ข, ล, ส, ด (ไม่เซฟคนที่เป็น 'มา')
-            const nonPresentRows = attendanceRecords
-                .filter(r => r.status !== 'มา' && r.status !== 'ม')
-                .map(r => ({
-                    date: currentCheckingDate,
-                    grade: selectedRoom.grade,
-                    room: selectedRoom.room,
-                    student_id: r.studentId,
-                    status: translateStatusToAbbreviation(r.status)
-                }));
+    isSavingAttendance = true;
+    setLoader(true);
 
-            // ถ้ามีเด็กที่ ข ล ส ด ให้บันทึกเข้า att (ถ้ามาครบทุกคน nonPresentRows จะเป็น [] ไม่ต้องบันทึก)
-            if (nonPresentRows.length > 0) {
-                const { error: insertErr } = await db.from('att').insert(nonPresentRows);
-                if (insertErr) throw insertErr;
-            }
-        } catch (dbErr) {
-            console.error("Supabase attendance sparse save error:", dbErr);
+    try {
+        // 1. เตรียมข้อมูล Sparse (บันทึกเฉพาะ ข ล ส ด ส่วนคนที่เป็น 'มา' ลบแถวเดิมของวันนี้ออก)
+        const nonPresentRows = recordsSnapshot
+            .filter(r => r.status !== 'มา' && r.status !== 'ม')
+            .map(r => ({
+                date: targetDate,
+                grade: targetRoom.grade,
+                room: targetRoom.room,
+                student_id: r.studentId,
+                status: translateStatusToAbbreviation(r.status)
+            }));
+
+        const presentStudentIds = recordsSnapshot
+            .filter(r => r.status === 'มา' || r.status === 'ม')
+            .map(r => r.studentId)
+            .filter(Boolean);
+
+        // Upsert ข้อมูลคนไม่มา (ข ล ส ด) ก่อน เพื่อไม่ให้ข้อมูลหายระหว่างทาง
+        if (nonPresentRows.length > 0) {
+            const { error: upsertAttErr } = await db.from('att').upsert(nonPresentRows, { onConflict: 'date,student_id' });
+            if (upsertAttErr) throw upsertAttErr;
         }
+
+        // ลบเฉพาะแถวของนักเรียนที่เปลี่ยนสถานะกลับมาเป็น 'มา'
+        if (presentStudentIds.length > 0) {
+            const chunkSize = 100;
+            for (let i = 0; i < presentStudentIds.length; i += chunkSize) {
+                const chunk = presentStudentIds.slice(i, i + chunkSize);
+                const { error: delPresentErr } = await db.from('att')
+                    .delete()
+                    .eq('date', targetDate)
+                    .in('student_id', chunk);
+                if (delPresentErr) throw delPresentErr;
+            }
+        }
+
+        // บันทึกสถานะห้องใน room_checks หลัง att สำเร็จแล้ว
+        const roomCheckData = {
+            date: targetDate,
+            grade: targetRoom.grade,
+            room: targetRoom.room,
+            checked_by: checkerName,
+            updated_at: new Date().toISOString()
+        };
+        const { error: rcErr } = await db.from('room_checks').upsert(roomCheckData, { onConflict: 'date,grade,room' });
+        if (rcErr) throw rcErr;
+
+        // 2. เมื่อ DB บันทึกสำเร็จ 100% จึงอัปเดต State ในหน้าจอ
+        const summary = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: recordsSnapshot.length };
+        const fullRoom = `${targetRoom.grade}/${targetRoom.room}`;
+        const presentIdSet = new Set(presentStudentIds);
+
+        if (allStatsData && Array.isArray(allStatsData.logs)) {
+            allStatsData.logs = allStatsData.logs.filter(log => !(log.date === targetDate && presentIdSet.has(log.studentId)));
+        }
+
+        recordsSnapshot.forEach(r => {
+            if (r.status === "มา") summary.Present++;
+            else if (r.status === "ลา") summary.Leave++;
+            else if (r.status === "ขาด") summary.Absent++;
+            else if (r.status === "สาย") summary.Late++;
+            else if (r.status === "โดด") summary.Cut++;
+
+            todayLogsDetails[r.studentId] = r.status;
+            isAtRiskDataLoaded = false;
+
+            if (allStatsData && r.status !== 'มา' && r.status !== 'ม') {
+                let existing = allStatsData.logs.find(log => log.studentId === r.studentId && log.date === targetDate);
+                if (existing) {
+                    existing.status = r.status;
+                    existing.room = fullRoom;
+                    existing.grade = targetRoom.grade;
+                    existing.roomNo = targetRoom.room;
+                } else {
+                    allStatsData.logs.push({
+                        date: targetDate,
+                        studentId: r.studentId,
+                        name: r.fullName,
+                        room: fullRoom,
+                        grade: targetRoom.grade,
+                        roomNo: targetRoom.room,
+                        status: r.status
+                    });
+                }
+            }
+        });
+
+        if (allStatsData) {
+            if (!allStatsData.roomChecks) allStatsData.roomChecks = new Set();
+            allStatsData.roomChecks.add(`${targetDate}_${fullRoom}`);
+            if (!allStatsData.dates.includes(targetDate)) {
+                allStatsData.dates.push(targetDate);
+                allStatsData.dates.sort();
+            }
+            const monthStr = targetDate.substring(0, 7);
+            if (allStatsData.availableMonths && !allStatsData.availableMonths.includes(monthStr)) {
+                allStatsData.availableMonths.push(monthStr);
+                allStatsData.availableMonths.sort();
+            }
+        }
+
+        todayLogs[fullRoom] = summary;
+
+        calculateOverallStats();
+        renderRooms();
+        showToast(`บันทึกการเช็คชื่อห้อง ${fullRoom} เรียบร้อย ⚡`, "success");
+        showPreviewSummary();
+    } catch (dbErr) {
+        console.error("Supabase attendance sparse save error:", dbErr);
+        showToast("บันทึกการเช็คชื่อไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่", "error");
+    } finally {
+        setLoader(false);
+        isSavingAttendance = false;
     }
 }
 
@@ -2080,6 +2319,68 @@ async function saveAttendanceToSheet(pinCode, teacherName) {
 /**
  * 7. ส่วนสถิติย้อนหลัง (Statistics View)
  */
+function computeStudentAttendanceCounts(logsList, targetRoom = "ALL", selectedMonth = "ALL") {
+    const activeStudents = students.filter(s => String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
+    const targetStudents = targetRoom === "ALL"
+        ? activeStudents
+        : activeStudents.filter(s => `${s.grade}/${s.room}` === targetRoom);
+
+    const countsMap = {};
+    const explicitDatesByStudent = {};
+    targetStudents.forEach(s => {
+        countsMap[s.studentId] = {
+            no: s.no,
+            name: s.fullName,
+            room: `${s.grade}/${s.room}`,
+            Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: 0
+        };
+        explicitDatesByStudent[s.studentId] = new Set();
+    });
+
+    (logsList || []).forEach(log => {
+        if (!countsMap[log.studentId]) return;
+        const st = translateAbbreviationToStatus(log.status);
+        if (st === "มา") countsMap[log.studentId].Present++;
+        else if (st === "ลา") countsMap[log.studentId].Leave++;
+        else if (st === "ขาด") countsMap[log.studentId].Absent++;
+        else if (st === "สาย") countsMap[log.studentId].Late++;
+        else if (st === "โดด") countsMap[log.studentId].Cut++;
+        if (log.date) explicitDatesByStudent[log.studentId].add(log.date);
+    });
+
+    // นับวันมาเรียนอัตโนมัติสำหรับทุกวันที่ห้องถูกเช็คชื่อ (roomChecks) แล้วนักเรียนคนนั้นไม่มีรายการ ข/ล/ส/ด/ม ใน att ของวันดังกล่าว
+    const roomCheckedDays = {};
+    if (allStatsData && allStatsData.roomChecks) {
+        allStatsData.roomChecks.forEach(entry => {
+            const sepIdx = entry.indexOf('_');
+            if (sepIdx <= 0) return;
+            const dateStr = entry.substring(0, sepIdx);
+            const rKey = entry.substring(sepIdx + 1);
+            const logMonth = dateStr.substring(0, 7);
+            if (selectedMonth === "ALL" || logMonth === selectedMonth) {
+                if (!roomCheckedDays[rKey]) roomCheckedDays[rKey] = new Set();
+                roomCheckedDays[rKey].add(dateStr);
+            }
+        });
+    }
+
+    Object.keys(countsMap).forEach(id => {
+        const item = countsMap[id];
+        const checkedSet = roomCheckedDays[item.room];
+        if (checkedSet) {
+            const explicitSet = explicitDatesByStudent[id];
+            checkedSet.forEach(dStr => {
+                if (!explicitSet.has(dStr)) {
+                    item.Present++;
+                }
+            });
+        }
+        item.Total = item.Present + item.Leave + item.Absent + item.Late + item.Cut;
+    });
+
+    return countsMap;
+}
+
 async function fetchAndRenderStats() {
     // โหลดประวัติทั้งหมดมาไว้ในแรมหากยังไม่มี หรือหากข้อมูลโครงสร้างสถิติล่าสุดยังไม่ครบ
     if (!allStatsData || !allStatsData.dates || !allStatsData.availableMonths) {
@@ -2089,39 +2390,55 @@ async function fetchAndRenderStats() {
         } catch (e) {
             showToast("ข้อผิดพลาดในการเชื่อมต่อดึงสถิติ", "error");
             setLoader(false);
-            return;
+            return false;
         }
         setLoader(false);
     }
     
     if (!allStatsData || !allStatsData.dates) {
-        const chartContainer = document.getElementById("school-trend-chart");
+        const chartContainer = document.getElementById("stats-school-chart");
         if (chartContainer) chartContainer.innerHTML = '<div style="text-align:center; padding:30px; color:var(--text-muted);">ไม่มีข้อมูลสถิติประวัติการมาเรียน</div>';
-        return;
+        return false;
     }
     
-    const selectedMonth = document.getElementById("stats-month-select").value;
-    const selectedRoom = document.getElementById("stats-room-select").value;
+    const selectedMonthEl = document.getElementById("stats-month-select");
+    const selectedRoomEl = document.getElementById("stats-room-select");
+    const selectedMonth = selectedMonthEl ? selectedMonthEl.value : "ALL";
+    const selectedRoom = selectedRoomEl ? selectedRoomEl.value : "ALL";
     
     // อัปเดต Dropdown เดือนจากข้อมูลที่มีในแรม
     updateMonthDropdown(allStatsData.availableMonths, selectedMonth);
     
-    // กรองประวัติเช็คชื่อทั้งหมดจากหน่วยความจำโดยไม่ต้องเชื่อมต่ออินเทอร์เน็ตใหม่
     const filteredLogs = [];
+    const roomDatesWithActivity = new Set();
     allStatsData.logs.forEach(log => {
         const logMonth = log.date.substring(0, 7);
         const matchMonth = (selectedMonth === "ALL" || logMonth === selectedMonth);
         const matchRoom = (selectedRoom === "ALL" || log.room === selectedRoom);
         if (matchMonth && matchRoom) {
             filteredLogs.push(log);
+            roomDatesWithActivity.add(log.date);
         }
     });
+
+    if (selectedRoom !== "ALL" && allStatsData.roomChecks) {
+        allStatsData.roomChecks.forEach(entry => {
+            const sepIdx = entry.indexOf('_');
+            if (sepIdx <= 0) return;
+            const dStr = entry.substring(0, sepIdx);
+            const rKey = entry.substring(sepIdx + 1);
+            if (rKey === selectedRoom && (selectedMonth === "ALL" || dStr.substring(0, 7) === selectedMonth)) {
+                roomDatesWithActivity.add(dStr);
+            }
+        });
+    }
     
-    // กรองเฉพาะวันที่ของเดือนที่เลือก
     const filteredDates = [];
     allStatsData.dates.forEach(date => {
         const logMonth = date.substring(0, 7);
-        if (selectedMonth === "ALL" || logMonth === selectedMonth) {
+        const matchMonth = (selectedMonth === "ALL" || logMonth === selectedMonth);
+        const matchRoomDate = (selectedRoom === "ALL" || roomDatesWithActivity.has(date));
+        if (matchMonth && matchRoomDate) {
             filteredDates.push(date);
         }
     });
@@ -2135,6 +2452,7 @@ async function fetchAndRenderStats() {
     } else {
         renderDailyGridStats(filteredLogs, filteredDates, selectedRoom);
     }
+    return true;
 }
 
 let schoolTrendChart = null;
@@ -2143,7 +2461,11 @@ async function renderSchoolTrendChart(logs, datesList) {
     if (!chartEl) return;
     
     if (typeof ApexCharts === "undefined") {
-        await ensureApexChartsLoaded();
+        const loaded = await ensureApexChartsLoaded();
+        if (!loaded || typeof ApexCharts === "undefined") {
+            chartEl.innerHTML = '<div style="text-align: center; color: var(--color-absent); padding-top: 80px;">ไม่สามารถโหลดกราฟสถิติได้ (กรุณาตรวจสอบอินเทอร์เน็ต)</div>';
+            return;
+        }
     }
     
     if (datesList.length === 0) {
@@ -2155,7 +2477,7 @@ async function renderSchoolTrendChart(logs, datesList) {
         return;
     }
     
-    const sortedDates = datesList.sort();
+    const sortedDates = datesList.slice().sort();
     const seriesPresent = [];
     const seriesLeave = [];
     const seriesAbsent = [];
@@ -2165,35 +2487,50 @@ async function renderSchoolTrendChart(logs, datesList) {
     const selectedRoomFilter = document.getElementById("stats-room-select") ? document.getElementById("stats-room-select").value : "ALL";
     sortedDates.forEach(date => {
         let pCount = 0, lCount = 0, aCount = 0, lateCount = 0, cutCount = 0;
+        const perRoomCounts = {};
+
         logs.forEach(log => {
             if (log.date === date) {
+                const rKey = log.room || `${log.grade}/${log.roomNo}`;
+                if (!perRoomCounts[rKey]) perRoomCounts[rKey] = { explicitPresent: 0, nonPresentIds: new Set() };
                 const st = translateAbbreviationToStatus(log.status);
-                if (st === "มา") pCount++;
-                else if (st === "ลา") lCount++;
-                else if (st === "ขาด") aCount++;
-                else if (st === "สาย") lateCount++;
-                else if (st === "โดด") cutCount++;
+                if (st === "มา") {
+                    perRoomCounts[rKey].explicitPresent++;
+                } else {
+                    perRoomCounts[rKey].nonPresentIds.add(log.studentId);
+                    if (st === "ลา") lCount++;
+                    else if (st === "ขาด") aCount++;
+                    else if (st === "สาย") lateCount++;
+                    else if (st === "โดด") cutCount++;
+                }
             }
         });
 
-        // คำนวณ pCount (ยอดมาเรียน) หากฐานข้อมูลเป็นแบบประหยัด ข ล ส ด
-        if (pCount === 0 && allStatsData && allStatsData.roomChecks && typeof students !== 'undefined' && students.length > 0) {
-            let totalStudentsInChecked = 0;
-            let checkedRoomCount = 0;
+        // คำนวณยอด "มา" แยกตามแต่ละห้องที่เช็คชื่อ (รองรับทั้งข้อมูลแบบ Sparse และห้องที่มีข้อมูล "มา" เดิมปนอยู่)
+        const activeRoomsCounted = new Set();
+        if (allStatsData && allStatsData.roomChecks && typeof students !== 'undefined' && students.length > 0) {
             allStatsData.roomChecks.forEach(entry => {
-                if (entry.startsWith(date + '_')) {
-                    const rKey = entry.substring(date.length + 1);
-                    if (selectedRoomFilter === "ALL" || rKey === selectedRoomFilter) {
-                        const [g, rm] = rKey.split('/');
-                        totalStudentsInChecked += students.filter(s => s.grade === g && s.room === rm && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99).length;
-                        checkedRoomCount++;
-                    }
+                if (!entry.startsWith(date + '_')) return;
+                const rKey = entry.substring(date.length + 1);
+                if (selectedRoomFilter !== "ALL" && rKey !== selectedRoomFilter) return;
+                activeRoomsCounted.add(rKey);
+                const [g, rm] = rKey.split('/');
+                const totalInRoom = students.filter(s => s.grade === g && s.room === rm && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99).length;
+                const rcInfo = perRoomCounts[rKey];
+                const nonPresentInRoom = rcInfo ? rcInfo.nonPresentIds.size : 0;
+                const explicitP = rcInfo ? rcInfo.explicitPresent : 0;
+                if (explicitP > 0 && explicitP >= (totalInRoom - nonPresentInRoom)) {
+                    pCount += explicitP;
+                } else {
+                    pCount += Math.max(explicitP, totalInRoom - nonPresentInRoom);
                 }
             });
-            if (checkedRoomCount > 0) {
-                pCount = Math.max(0, totalStudentsInChecked - (lCount + aCount + lateCount + cutCount));
-            }
         }
+        Object.keys(perRoomCounts).forEach(rKey => {
+            if (!activeRoomsCounted.has(rKey)) {
+                pCount += perRoomCounts[rKey].explicitPresent;
+            }
+        });
 
         seriesPresent.push(pCount);
         seriesLeave.push(lCount);
@@ -2209,7 +2546,8 @@ async function renderSchoolTrendChart(logs, datesList) {
     
     const categories = sortedDates.map(date => {
         const parts = date.split("-");
-        return `${parseInt(parts[2], 10)} ${thMonthsAbbr[parts[1]]}`;
+        const mKey = String(parts[1] || '').padStart(2, '0');
+        return `${parseInt(parts[2], 10) || parts[2]} ${thMonthsAbbr[mKey] || parts[1]}`;
     });
     
     const options = {
@@ -2261,6 +2599,7 @@ async function renderSchoolTrendChart(logs, datesList) {
 
 function updateMonthDropdown(monthsList, currentValue) {
     const select = document.getElementById("stats-month-select");
+    if (!select) return;
     select.innerHTML = '<option value="ALL">ทั้งภาคเรียน</option>';
     
     const thMonths = {
@@ -2270,8 +2609,10 @@ function updateMonthDropdown(monthsList, currentValue) {
     
     monthsList.forEach(m => {
         const parts = m.split("-");
-        const yr = parseInt(parts[0]) + 543;
-        const moName = thMonths[parts[1]] || parts[1];
+        const rawYr = parseInt(parts[0], 10);
+        const yr = !isNaN(rawYr) ? (rawYr > 2400 ? rawYr : rawYr + 543) : parts[0];
+        const mKey = String(parts[1] || '').padStart(2, '0');
+        const moName = thMonths[mKey] || parts[1];
         
         const option = document.createElement("option");
         option.value = m;
@@ -2284,57 +2625,11 @@ function updateMonthDropdown(monthsList, currentValue) {
 
 function renderAccumulatedStats(logs, targetRoom) {
     const tbody = document.getElementById("stats-accumulated-tbody");
+    if (!tbody) return;
     tbody.innerHTML = "";
-    
-    const activeStudents = students.filter(s => String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
-    let targetStudents = activeStudents;
-    if (targetRoom !== "ALL") {
-        targetStudents = activeStudents.filter(s => `${s.grade}/${s.room}` === targetRoom);
-    }
-    
-    const countsMap = {};
-    targetStudents.forEach(s => {
-        countsMap[s.studentId] = {
-            no: s.no,
-            name: s.fullName,
-            room: `${s.grade}/${s.room}`,
-            Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0
-        };
-    });
-    
-    logs.forEach(log => {
-        if (countsMap[log.studentId]) {
-            const st = translateAbbreviationToStatus(log.status);
-            if (st === "มา") countsMap[log.studentId].Present++;
-            else if (st === "ลา") countsMap[log.studentId].Leave++;
-            else if (st === "ขาด") countsMap[log.studentId].Absent++;
-            else if (st === "สาย") countsMap[log.studentId].Late++;
-            else if (st === "โดด") countsMap[log.studentId].Cut++;
-        }
-    });
 
-    // คำนวณ Present สำหรับระบบประหยัด (หักลบจากจำนวนวันที่ห้องได้รับการเช็คชื่อ)
     const selectedMonth = document.getElementById("stats-month-select") ? document.getElementById("stats-month-select").value : "ALL";
-    const roomCheckedDays = {};
-    if (allStatsData && allStatsData.roomChecks) {
-        allStatsData.roomChecks.forEach(entry => {
-            const [dateStr, rKey] = entry.split('_');
-            const logMonth = dateStr.substring(0, 7);
-            if (selectedMonth === "ALL" || logMonth === selectedMonth) {
-                if (!roomCheckedDays[rKey]) roomCheckedDays[rKey] = new Set();
-                roomCheckedDays[rKey].add(dateStr);
-            }
-        });
-    }
-
-    Object.keys(countsMap).forEach(id => {
-        const item = countsMap[id];
-        const totalCheckedDays = roomCheckedDays[item.room] ? roomCheckedDays[item.room].size : 0;
-        const nonPresent = item.Leave + item.Absent + item.Late + item.Cut;
-        if (item.Present === 0 && totalCheckedDays > 0) {
-            item.Present = Math.max(0, totalCheckedDays - nonPresent);
-        }
-    });
+    const countsMap = computeStudentAttendanceCounts(logs, targetRoom, selectedMonth);
     
     const statusFilter = document.getElementById("stats-status-select") ? document.getElementById("stats-status-select").value : "ALL";
     
@@ -2342,7 +2637,7 @@ function renderAccumulatedStats(logs, targetRoom) {
         const roomA = countsMap[a].room;
         const roomB = countsMap[b].room;
         if (roomA !== roomB) return roomA.localeCompare(roomB, 'th', { numeric: true });
-        return countsMap[a].no - countsMap[b].no;
+        return (Number(countsMap[a].no) || 0) - (Number(countsMap[b].no) || 0);
     });
     
     let renderedCount = 0;
@@ -2363,17 +2658,11 @@ function renderAccumulatedStats(logs, targetRoom) {
             shouldShow = true;
         }
         
-        const totalEvents = item.Present + item.Leave + item.Absent + item.Late + item.Cut;
-        if (totalEvents === 0 && statusFilter === "ALL") {
-            shouldShow = true;
-        }
-        
         if (!shouldShow) return;
         
         renderedCount++;
         const tr = document.createElement("tr");
         const totalDays = item.Present + item.Leave + item.Absent + item.Late + item.Cut;
-        // % คิดจาก (มา + สาย + โดด) นับเป็นมา
         let percent = 0;
         if (totalDays > 0) {
             const totalPresent = item.Present + item.Late + item.Cut;
@@ -2381,10 +2670,10 @@ function renderAccumulatedStats(logs, targetRoom) {
         }
         
         tr.innerHTML = `
-            <td style="text-align: center; padding: 10px 8px;">${renderedCount}</td>
+            <td style="text-align: center; padding: 10px 8px;">${escapeHtml(item.no || renderedCount)}</td>
             <td style="padding: 10px 8px;">
                 <div style="font-weight: 500; color: var(--text-main); margin-bottom: 4px; line-height: 1.3;">
-                    ${item.name} <span class="mobile-only-inline" style="color: var(--text-muted); font-size: 12px; margin-left: 4px; white-space: nowrap;">(ชั้น ${item.room})</span>
+                    ${escapeHtml(item.name)} <span class="mobile-only-inline" style="color: var(--text-muted); font-size: 12px; margin-left: 4px; white-space: nowrap;">(ชั้น ${escapeHtml(item.room)})</span>
                 </div>
                 <div class="mobile-only-flex" style="font-size: 12px; gap: 6px; flex-wrap: wrap;">
                     <span style="color: var(--color-present); white-space: nowrap;">ม.${item.Present}</span>
@@ -2394,7 +2683,7 @@ function renderAccumulatedStats(logs, targetRoom) {
                     <span style="color: var(--color-cut); white-space: nowrap;">ด.${item.Cut}</span>
                 </div>
             </td>
-            <td class="desktop-only" style="text-align: center; padding: 10px 8px;">${item.room}</td>
+            <td class="desktop-only" style="text-align: center; padding: 10px 8px;">${escapeHtml(item.room)}</td>
             <td class="desktop-only" style="text-align: center; padding: 10px 8px; color: var(--color-present); font-weight: 600;">${item.Present}</td>
             <td class="desktop-only" style="text-align: center; padding: 10px 8px; color: var(--color-leave); font-weight: 600;">${item.Leave}</td>
             <td class="desktop-only" style="text-align: center; padding: 10px 8px; color: var(--color-absent); font-weight: 600;">${item.Absent}</td>
@@ -2408,12 +2697,13 @@ function renderAccumulatedStats(logs, targetRoom) {
     });
     
     if (renderedCount === 0) {
-        tbody.innerHTML = '<tr><td colspan="3" class="txt-center" style="color: var(--text-muted); padding: 30px;">ไม่พบข้อมูลสถิตินักเรียนตามเงื่อนไขที่เลือก</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" class="txt-center" style="color: var(--text-muted); padding: 30px;">ไม่พบข้อมูลสถิตินักเรียนตามเงื่อนไขที่เลือก</td></tr>';
     }
 }
 
 function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-daily-grid-table") {
     const table = document.getElementById(tableId);
+    if (!table) return;
     table.innerHTML = "";
     
     const infoText = document.getElementById("daily-stats-info-text");
@@ -2421,11 +2711,11 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
         if (targetRoom === "ALL") {
             infoText.innerHTML = '<i class="fa-solid fa-info-circle"></i> ตารางแสดงข้อมูลสถิติของทุกระดับชั้น';
         } else {
-            infoText.innerHTML = `<i class="fa-solid fa-info-circle"></i> ตารางแสดงข้อมูลสถิติของห้อง: <strong>ชั้น ${targetRoom}</strong>`;
+            infoText.innerHTML = `<i class="fa-solid fa-info-circle"></i> ตารางแสดงข้อมูลสถิติของห้อง: <strong>ชั้น ${escapeHtml(targetRoom)}</strong>`;
         }
     }
     
-    const sortedDates = datesList.sort();
+    const sortedDates = datesList.slice().sort();
     
     const activeStudents = students.filter(s => String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
     let roomStudents = [];
@@ -2434,14 +2724,22 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
             const roomA = `${a.grade}/${a.room}`;
             const roomB = `${b.grade}/${b.room}`;
             if (roomA !== roomB) return roomA.localeCompare(roomB, 'th', { numeric: true });
-            return a.no - b.no;
+            return (Number(a.no) || 0) - (Number(b.no) || 0);
         });
     } else {
-        roomStudents = activeStudents.filter(s => `${s.grade}/${s.room}` === targetRoom).sort((a,b) => a.no - b.no);
+        roomStudents = activeStudents.filter(s => `${s.grade}/${s.room}` === targetRoom).sort((a,b) => (Number(a.no) || 0) - (Number(b.no) || 0));
     }
     
+    const topScrollContainer = document.getElementById('stats-daily-top-scroll-container');
     if (roomStudents.length === 0) {
         table.innerHTML = '<tr><td style="padding: 30px; color: var(--text-muted);">ไม่พบรายชื่อนักเรียนในห้องเรียนนี้</td></tr>';
+        if (tableId === "stats-daily-grid-table" && topScrollContainer) topScrollContainer.style.display = 'none';
+        return;
+    }
+    
+    if (sortedDates.length === 0) {
+        table.innerHTML = '<tr><td style="padding: 30px; color: var(--text-muted);">ไม่พบประวัติการเช็คชื่อของห้องนี้ในรอบเดือนที่เลือก</td></tr>';
+        if (tableId === "stats-daily-grid-table" && topScrollContainer) topScrollContainer.style.display = 'none';
         return;
     }
     
@@ -2457,13 +2755,11 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
     sortedDates.forEach(date => {
         const parts = date.split("-");
         const d = parseInt(parts[2], 10);
-        // Fallback for month if not exactly 01-12
-        let m = thMonthsAbbr[parts[1]];
-        if (!m) {
-            const thaiMonthsArr = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
-            m = thaiMonthsArr[parseInt(parts[1], 10) - 1] || "";
-        }
-        const y = (parseInt(parts[0], 10) + 543).toString().slice(-2);
+        const mKey = String(parts[1] || '').padStart(2, '0');
+        let m = thMonthsAbbr[mKey] || "";
+        const rawY = parseInt(parts[0], 10);
+        const yBE = !isNaN(rawY) ? (rawY > 2400 ? rawY : rawY + 543) : parts[0];
+        const y = String(yBE).slice(-2);
         const displayDate = `${d}<br>${m}<br>${y}`;
         headerHtml += `<th style="text-align: center; vertical-align: middle; line-height: 1.2; font-size: 11px; padding: 12px 5px; color: var(--text-main);">${displayDate}</th>`;
     });
@@ -2479,7 +2775,7 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
     let bodyHtml = "";
     roomStudents.forEach((s, index) => {
         bodyHtml += `<tr>
-            <td class="col-student-name">${index + 1}. ${s.fullName} ${targetRoom === "ALL" ? `<span style="font-size: 0.85em; color: var(--text-muted);">(${s.grade}/${s.room})</span>` : ""}</td>
+            <td class="col-student-name">${escapeHtml(s.no || (index + 1))}. ${escapeHtml(s.fullName)} ${targetRoom === "ALL" ? `<span style="font-size: 0.85em; color: var(--text-muted);">(${escapeHtml(s.grade)}/${escapeHtml(s.room)})</span>` : ""}</td>
         `;
         
         sortedDates.forEach(date => {
@@ -2513,10 +2809,6 @@ function renderDailyGridStats(logs, datesList, targetRoom, tableId = "stats-dail
         <thead>${headerHtml}</thead>
         <tbody>${bodyHtml}</tbody>
     `;
-    
-    if (sortedDates.length === 0) {
-        table.innerHTML = '<tr><td style="padding: 30px; color: var(--text-muted);">ไม่พบประวัติการเช็คชื่อของห้องนี้ในรอบเดือนที่เลือก</td></tr>';
-    }
 
     if (tableId === "stats-daily-grid-table") {
         syncTopScrollbar('stats-daily-table-wrap', 'stats-daily-top-scroll-wrap', 'stats-daily-top-scroll-inner', 'stats-daily-top-scroll-container');
@@ -2547,9 +2839,12 @@ window.syncTopScrollbar = function(tableWrapId, topScrollWrapId, topInnerId, con
         const clientWidth = tableWrap.clientWidth;
 
         if (scrollWidth > clientWidth + 10) {
-            topInner.style.width = scrollWidth + 'px';
             container.style.display = 'block';
-            topScrollWrap.scrollLeft = tableWrap.scrollLeft;
+            const overflowPx = scrollWidth - clientWidth;
+            topInner.style.width = (topScrollWrap.clientWidth + overflowPx) + 'px';
+            if (Math.abs(topScrollWrap.scrollLeft - tableWrap.scrollLeft) > 1) {
+                topScrollWrap.scrollLeft = tableWrap.scrollLeft;
+            }
         } else {
             container.style.display = 'none';
         }
@@ -2568,25 +2863,20 @@ function bindTwoWayScroll(tableWrapId, topScrollWrapId) {
     if (tableWrap._topScrollBound) return;
     tableWrap._topScrollBound = true;
 
-    let isSyncingTop = false;
-    let isSyncingBottom = false;
+    let isSyncing = false;
 
     topScrollWrap.addEventListener('scroll', () => {
-        if (isSyncingBottom) {
-            isSyncingBottom = false;
-            return;
-        }
-        isSyncingTop = true;
+        if (isSyncing) return;
+        isSyncing = true;
         tableWrap.scrollLeft = topScrollWrap.scrollLeft;
+        requestAnimationFrame(() => { isSyncing = false; });
     }, { passive: true });
 
     tableWrap.addEventListener('scroll', () => {
-        if (isSyncingTop) {
-            isSyncingTop = false;
-            return;
-        }
-        isSyncingBottom = true;
+        if (isSyncing) return;
+        isSyncing = true;
         topScrollWrap.scrollLeft = tableWrap.scrollLeft;
+        requestAnimationFrame(() => { isSyncing = false; });
     }, { passive: true });
 
     if (window.ResizeObserver) {
@@ -2598,8 +2888,9 @@ function bindTwoWayScroll(tableWrapId, topScrollWrapId) {
             const topInner = topScrollWrap.firstElementChild;
             const container = topScrollWrap.parentElement;
             if (scrollWidth > clientWidth + 10) {
-                if (topInner) topInner.style.width = scrollWidth + 'px';
                 if (container) container.style.display = 'block';
+                const overflowPx = scrollWidth - clientWidth;
+                if (topInner) topInner.style.width = (topScrollWrap.clientWidth + overflowPx) + 'px';
             } else {
                 if (container) container.style.display = 'none';
             }
@@ -2611,15 +2902,6 @@ function bindTwoWayScroll(tableWrapId, topScrollWrapId) {
 /**
  * 8. เมนูบันทึกความประพฤติ (Misconduct View) - ย้ายไปจัดการที่ misconduct.html แล้ว
  */
-function escapeHtml(text) {
-    if (text === null || text === undefined) return '';
-    return String(text)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-}
 
 /**
  * 9. หน้าลงทะเบียนผู้ใช้งาน (Register Modal) - นำ เพิ่มครูใหม่ ไปไว้ล่างสุด
@@ -2628,10 +2910,10 @@ function openRegisterModal() {
     const select = document.getElementById("reg-teacher-select");
     select.innerHTML = '<option value="">-- กรุณาเลือก --</option>';
     
-    // เติมรายชื่อครูที่มีในระบบก่อน
+    // แสดงรายชื่อครูทั่วไปและครูวิชาการเพื่อให้ตั้ง/แก้ PIN ได้สะดวก แต่ซ่อนบัญชี ADMIN และฝ่ายกิจการฯ ไว้ป้องกันการสวมสิทธิ์
     users.forEach(u => {
-        // ไม่รวม Admin หลักในการเปลี่ยน PIN ครูทั่วไปตรงนี้
-        if (u.name !== "Admin") {
+        const lowerName = String(u.name || "").trim().toLowerCase();
+        if (!isHighPrivilegeRole(u.role) && lowerName !== "admin") {
             const option = document.createElement("option");
             option.value = u.name;
             option.innerText = `${u.name} ${u.code ? '(' + u.code + ')' : ''} ${u.hasPin ? '✅' : '❌'}`;
@@ -2652,7 +2934,19 @@ function openRegisterModal() {
     document.getElementById("modal-register").classList.add("active");
 }
 
-function handleRegisterSubmit() {
+function getNextAvailableTeacherCode() {
+    let maxNum = 0;
+    (users || []).forEach(u => {
+        const m = String(u.code || "").trim().match(/^T(\d+)$/i);
+        if (m) {
+            const num = parseInt(m[1], 10);
+            if (num > maxNum) maxNum = num;
+        }
+    });
+    return 'T' + String(maxNum + 1).padStart(3, '0');
+}
+
+async function handleRegisterSubmit() {
     const selectVal = document.getElementById("reg-teacher-select").value;
     const pinVal = document.getElementById("reg-teacher-pin").value.trim();
     let name = selectVal;
@@ -2669,35 +2963,60 @@ function handleRegisterSubmit() {
         showToast("กรุณาเลือกรายชื่อผู้ต้องการลงทะเบียน", "error");
         return;
     }
+
+    const existingUser = users.find(u => String(u.name || "").trim().toLowerCase() === name.trim().toLowerCase());
+    if (name.trim().toLowerCase() === "admin" || (existingUser && isHighPrivilegeRole(existingUser.role))) {
+        showToast("บัญชีผู้ดูแลระบบและฝ่ายกิจการฯ สงวนสิทธิ์แก้ไขจากหน้าแอดมินเท่านั้น", "error");
+        return;
+    }
     
     if (!/^[0-9]{4}$/.test(pinVal)) {
         showToast("กรุณากรอกรหัส PIN เป็นตัวเลข 4 หลัก (0-9 เท่านั้น)", "error");
         return;
     }
+
+    if (pinVal === "9999") {
+        showToast("ไม่อนุญาตให้ใช้รหัส 9999 กรุณาตั้งรหัส 4 หลักอื่น", "error");
+        return;
+    }
     
     // ตรวจสอบว่า PIN ซ้ำกับผู้ใช้งานคนอื่นหรือไม่
-    const duplicateUser = users.find(u => String(u.pin || "").trim() === String(pinVal).trim() && u.name !== name);
+    const duplicateUser = users.find(u => String(u.pin || "").trim() === String(pinVal).trim() && String(u.name || "").trim() !== (existingUser ? existingUser.name : name));
     if (duplicateUser) {
         showToast("รหัส PIN นี้ถูกใช้งานโดยคุณครูท่านอื่นแล้ว กรุณาตั้งรหัสอื่น", "error");
         return;
     }
+
+    // ถ้าครูคนนี้มี PIN อยู่แล้ว ให้ถามยืนยันสั้นๆ เพื่อกันกดเลือกชื่อเพื่อนผิดคน (ยังคงตั้งใหม่ได้สะดวกกรณีลืม PIN)
+    if (existingUser && existingUser.hasPin && String(existingUser.pin || "").trim().length === 4) {
+        if (!confirm(`คุณครู "${existingUser.name}" มีรหัส PIN อยู่แล้ว\nต้องการตั้งรหัส PIN ใหม่แทนของเดิมหรือไม่?`)) {
+            return;
+        }
+    }
     
-    document.getElementById("modal-register").classList.remove("active");
-    
-    // ตั้งรหัสผ่าน PIN ของคุณครูคนนั้น โดยรักษาบทบาท (Role) และรหัสครู (Code) เดิมไว้
-    const existingUser = users.find(u => u.name === name);
-    const existingRole = existingUser ? (existingUser.role || 'TEACHER') : 'TEACHER';
+    const targetName = existingUser ? existingUser.name : name;
+    const existingRole = existingUser ? (normalizeRoleUpper(existingUser.role) || 'TEACHER') : 'TEACHER';
     const existingCode = existingUser ? (existingUser.code || '') : '';
-    saveUserRegistration(name, existingCode, pinVal, existingRole);
+    const saved = await saveUserRegistration(targetName, existingCode, pinVal, existingRole);
+    if (saved) {
+        document.getElementById("modal-register").classList.remove("active");
+    }
 }
 
 async function saveUserRegistration(name, code, pinCode, role) {
     setLoader(true);
-    const assignedCode = code || ('T' + String(users.length + 1).padStart(3, '0'));
+    const assignedCode = code || getNextAvailableTeacherCode();
     
     const db = getSupabase();
     if (db) {
         try {
+            // ตรวจสอบ PIN ซ้ำในฐานข้อมูลจริงก่อน upsert ป้องกันชนกับบัญชีที่เพิ่งเพิ่มใหม่
+            const { data: dupRows, error: dupErr } = await db.from('usr').select('name').eq('pin', pinCode);
+            if (!dupErr && dupRows && dupRows.some(r => r.name !== name)) {
+                showToast("รหัส PIN นี้ถูกใช้งานในระบบแล้ว กรุณาตั้งรหัสอื่น", "error");
+                return false;
+            }
+
             const { error } = await db.from('usr').upsert({
                 code: assignedCode,
                 name: name,
@@ -2716,19 +3035,24 @@ async function saveUserRegistration(name, code, pinCode, role) {
                 users.push({
                     code: assignedCode,
                     name: name,
-                    role: role,
+                    role: role || 'TEACHER',
                     pin: pinCode,
                     hasPin: true
                 });
             }
+            if (typeof populateTeacherDropdowns === 'function') populateTeacherDropdowns();
+            return true;
         } catch (dbErr) {
             console.error("Supabase saveUserRegistration error:", dbErr);
             showToast("เกิดข้อผิดพลาดในการลงทะเบียน", "error");
+            return false;
         } finally {
             setLoader(false);
         }
     } else {
         setLoader(false);
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return false;
     }
 }
 
@@ -2747,27 +3071,31 @@ function renderAdminTeachers() {
     
     users.forEach(u => {
         const tr = document.createElement("tr");
+        const safeNameAttr = escapeHtml(u.name);
+        const safeCode = escapeHtml(u.code || '-');
+        const safePinAttr = escapeHtml(u.pin || '');
+        const normRole = normalizeRoleUpper(u.role);
         
         const roleSelectHtml = `
-            <select class="admin-role-select" data-name="${u.name}">
-                <option value="TEACHER" ${u.role === 'TEACHER' ? 'selected' : ''}>TEACHER</option>
-                <option value="ACADEMIC" ${u.role === 'ACADEMIC' ? 'selected' : ''}>ACADEMIC (ครูวิชาการ)</option>
-                <option value="STUDENT_AFFAIRS" ${u.role === 'STUDENT_AFFAIRS' ? 'selected' : ''}>STUDENT_AFFAIRS</option>
-                <option value="ADMIN" ${u.role === 'ADMIN' ? 'selected' : ''}>ADMIN</option>
+            <select class="admin-role-select" data-name="${safeNameAttr}">
+                <option value="TEACHER" ${normRole === 'TEACHER' ? 'selected' : ''}>TEACHER</option>
+                <option value="ACADEMIC" ${normRole === 'ACADEMIC' ? 'selected' : ''}>ACADEMIC (ครูวิชาการ)</option>
+                <option value="STUDENT_AFFAIRS" ${normRole === 'STUDENT_AFFAIRS' || u.role === 'กิจการนักเรียน' ? 'selected' : ''}>STUDENT_AFFAIRS</option>
+                <option value="ADMIN" ${normRole === 'ADMIN' ? 'selected' : ''}>ADMIN</option>
             </select>
         `;
         
         const isSelfAdmin = u.name === "Admin";
         
         tr.innerHTML = `
-            <td style="text-align: center; font-family: monospace; font-weight: 700; color: #2563eb;">${u.code || '-'}</td>
-            <td><strong>${u.name}</strong></td>
+            <td style="text-align: center; font-family: monospace; font-weight: 700; color: #2563eb;">${safeCode}</td>
+            <td><strong>${safeNameAttr}</strong></td>
             <td>
-                <input type="text" class="admin-pin-input form-control" data-name="${u.name}" value="${u.pin || ''}" placeholder="ยังไม่ตั้ง" maxlength="4" style="font-family: monospace; letter-spacing: 2px; width: 85px; text-align: center; padding: 4px; display: inline-block; font-size: 0.9rem;" pattern="[0-9]{4}">
+                <input type="text" class="admin-pin-input form-control" data-name="${safeNameAttr}" value="${safePinAttr}" placeholder="ยังไม่ตั้ง" maxlength="4" style="font-family: monospace; letter-spacing: 2px; width: 85px; text-align: center; padding: 4px; display: inline-block; font-size: 0.9rem;" pattern="[0-9]{4}">
             </td>
             <td>${roleSelectHtml}</td>
             <td class="txt-center">
-                <button class="delete-btn btn-delete-teacher" data-name="${u.name}" title="ลบครูผู้ใช้" ${isSelfAdmin ? 'disabled style="opacity: 0.5; cursor: not-allowed;"' : ''}>
+                <button class="delete-btn btn-delete-teacher" data-name="${safeNameAttr}" title="ลบครูผู้ใช้" ${isSelfAdmin ? 'disabled style="opacity: 0.5; cursor: not-allowed;"' : ''}>
                     <i class="fa-solid fa-trash-can"></i>
                 </button>
             </td>
@@ -2798,27 +3126,30 @@ function renderAdminTeachers() {
                     modal.classList.remove("active");
                 };
                 
-                document.getElementById("btn-confirm-delete-user-modal").onclick = async () => {
+                document.getElementById("btn-confirm-delete-user-modal").onclick = () => {
                     modal.classList.remove("active");
-                    setLoader(true);
-                    
-                    const db = getSupabase();
-                    if (db) {
-                        try {
-                            const { error } = await db.from('usr').delete().eq('name', u.name);
-                            if (error) throw error;
-                            showToast(`ลบบัญชีผู้ใช้ของ ${u.name} สำเร็จ ⚡`);
-                            users = users.filter(usr => usr.name !== u.name);
-                            renderAdminTeachers();
-                        } catch (dbErr) {
-                            console.error("Supabase deleteUser error:", dbErr);
-                            showToast("เกิดข้อผิดพลาดในการลบผู้ใช้", "error");
-                        } finally {
+                    requestLogin("ADMIN", async (pin) => {
+                        authenticatedAdminPin = pin;
+                        setLoader(true);
+                        const db = getSupabase();
+                        if (db) {
+                            try {
+                                const { error } = await db.from('usr').delete().eq('name', u.name);
+                                if (error) throw error;
+                                showToast(`ลบบัญชีผู้ใช้ของ ${u.name} สำเร็จ ⚡`);
+                                users = users.filter(usr => usr.name !== u.name);
+                                renderAdminTeachers();
+                                if (typeof populateTeacherDropdowns === 'function') populateTeacherDropdowns();
+                            } catch (dbErr) {
+                                console.error("Supabase deleteUser error:", dbErr);
+                                showToast("เกิดข้อผิดพลาดในการลบผู้ใช้", "error");
+                            } finally {
+                                setLoader(false);
+                            }
+                        } else {
                             setLoader(false);
                         }
-                    } else {
-                        setLoader(false);
-                    }
+                    });
                 };
             };
         }
@@ -2830,17 +3161,17 @@ function renderAdminTeachers() {
 /**
  * บันทึกบทบาทครูทั้งหมด (Batch Save)
  */
-document.getElementById("btn-save-all-teachers").onclick = async () => {
+document.getElementById("btn-save-all-teachers").onclick = () => {
     const selects = document.querySelectorAll(".admin-role-select");
     const updates = [];
     let invalidPinUser = null;
     
     selects.forEach(sel => {
         const name = sel.getAttribute("data-name");
-        const pinInput = document.querySelector(`.admin-pin-input[data-name="${name}"]`);
+        const rowEl = sel.closest("tr");
+        const pinInput = rowEl ? rowEl.querySelector(".admin-pin-input") : null;
         const pinVal = pinInput ? pinInput.value.trim() : "";
         
-        // รหัส PIN ไม่บังคับ (หากเว้นว่างไว้คือรอให้ครูไปลงทะเบียนตั้งรหัสเอง)
         if (pinVal && (pinVal.length !== 4 || !/^\d{4}$/.test(pinVal))) {
             invalidPinUser = name;
             return;
@@ -2858,7 +3189,6 @@ document.getElementById("btn-save-all-teachers").onclick = async () => {
         return;
     }
     
-    // ตรวจสอบ PIN ซ้ำกันเฉพาะคนที่มีการระบุ PIN ไม่นับคนที่เว้นว่าง
     const pinsSeen = {};
     for (let u of updates) {
         if (u.pin) {
@@ -2871,41 +3201,46 @@ document.getElementById("btn-save-all-teachers").onclick = async () => {
     }
     
     if (updates.length === 0) return;
-    
-    setLoader(true);
-    
-    const db = getSupabase();
-    if (db) {
-        try {
-            for (let u of updates) {
-                const userObj = users.find(usr => usr.name === u.name);
-                const assignedCode = (userObj && userObj.code) ? userObj.code : ('T' + String(users.indexOf(userObj) + 1).padStart(3, '0'));
-                const { error } = await db.from('usr').upsert({
-                    code: assignedCode,
-                    name: u.name,
-                    pin: u.pin,
-                    role: u.role
-                }, { onConflict: 'name' });
+
+    requestLogin("ADMIN", async (pin) => {
+        authenticatedAdminPin = pin;
+        setLoader(true);
+        const db = getSupabase();
+        if (db) {
+            try {
+                const payload = updates.map(u => {
+                    const userObj = users.find(usr => usr.name === u.name);
+                    const assignedCode = (userObj && userObj.code) ? userObj.code : getNextAvailableTeacherCode();
+                    return {
+                        code: assignedCode,
+                        name: u.name,
+                        pin: u.pin,
+                        role: u.role
+                    };
+                });
+                const { error } = await db.from('usr').upsert(payload, { onConflict: 'name' });
                 if (error) throw error;
+                showToast("บันทึกข้อมูลครูและรหัสผ่านทั้งหมดสำเร็จ ⚡");
+                document.getElementById("admin-teacher-unsaved-msg").style.display = "none";
+                updates.forEach(u => {
+                    const userObj = users.find(usr => usr.name === u.name);
+                    if (userObj) {
+                        userObj.role = normalizeRoleUpper(u.role) || 'TEACHER';
+                        userObj.pin = u.pin;
+                        userObj.hasPin = !!u.pin;
+                    }
+                });
+                if (typeof populateTeacherDropdowns === 'function') populateTeacherDropdowns();
+            } catch (dbErr) {
+                console.error("Supabase updateAllUserRoles error:", dbErr);
+                showToast("เกิดข้อผิดพลาดในการบันทึกข้อมูลครู", "error");
+            } finally {
+                setLoader(false);
             }
-            showToast("บันทึกข้อมูลครูและรหัสผ่านทั้งหมดสำเร็จ ⚡");
-            document.getElementById("admin-teacher-unsaved-msg").style.display = "none";
-            updates.forEach(u => {
-                const userObj = users.find(usr => usr.name === u.name);
-                if (userObj) {
-                    userObj.role = u.role;
-                    userObj.pin = u.pin;
-                }
-            });
-        } catch (dbErr) {
-            console.error("Supabase updateAllUserRoles error:", dbErr);
-            showToast("เกิดข้อผิดพลาดในการบันทึกข้อมูลครู", "error");
-        } finally {
+        } else {
             setLoader(false);
         }
-    } else {
-        setLoader(false);
-    }
+    });
 };
 
 /**
@@ -2921,15 +3256,17 @@ window.loadHolidaysInAdmin = async function() {
         return;
     }
     
-    holidays.forEach(h => {
+    holidays.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach(h => {
         const tr = document.createElement("tr");
         const thDateDisplay = formatThaiFriendlyDate(h.date);
+        const safeHolidayName = escapeHtml(h.name);
+        const safeHolidayDate = escapeHtml(h.date);
         
         tr.innerHTML = `
-            <td>${thDateDisplay}</td>
-            <td><strong>${h.name}</strong></td>
+            <td>${escapeHtml(thDateDisplay)}</td>
+            <td><strong>${safeHolidayName}</strong></td>
             <td class="txt-center">
-                <button class="delete-btn btn-delete-holiday" data-date="${h.date}" title="ลบวันหยุด">
+                <button class="delete-btn btn-delete-holiday" data-date="${safeHolidayDate}" title="ลบวันหยุด">
                     <i class="fa-solid fa-trash-can"></i>
                 </button>
             </td>
@@ -3008,6 +3345,7 @@ window.addHoliday = async function() {
                 } else {
                     holidays.push({ date: dateInput, name: nameInput });
                 }
+                holidays.sort((a, b) => String(a.date).localeCompare(String(b.date)));
                 loadHolidaysInAdmin();
                 checkTodayHoliday();
             } catch (dbErr) {
@@ -3048,21 +3386,18 @@ function extractNoticeCount(str, fallback = 1) {
     const parenMatch = s.match(/\((\d+)\)/);
     if (parenMatch && parenMatch[1]) return parseInt(parenMatch[1], 10);
     
-    // 3. ตรวจหาหลังขีดล่างหรือขีดตั้ง เช่น "4309|ป.ค.9|2"
+    // 3. ตรวจหาหลังขีดล่างหรือขีดตั้ง เช่น "04309|ป.ค.9|2" (ต้องไม่ใช่ช่วงท้ายที่เป็นรหัสนักเรียน)
     const parts = s.split(/[|_]/);
     if (parts.length > 1) {
         const last = parts[parts.length - 1].trim();
-        const lastNum = last.match(/\d+/);
-        if (lastNum && last !== 'ป.ค.8' && last !== 'ป.ค.9' && last !== 'pk8' && last !== 'pk9') {
-            return parseInt(lastNum[0], 10);
+        if (/^\d{1,2}$/.test(last)) {
+            return parseInt(last, 10);
         }
     }
     
-    // 4. ลบ ป.ค.8, ป.ค.9, ป.ค.11, PK8, PK9 ออกก่อน แล้วค่อยดูตัวเลขที่เหลือ
-    const stripped = s.replace(/ป\.?ค\.?\s*\d+/gi, '').replace(/PK\s*\d+/gi, '');
-    const remainNum = stripped.match(/\d+/);
-    if (remainNum && remainNum[0]) {
-        return parseInt(remainNum[0], 10);
+    // 4. กรณีเป็นตัวเลขสั้นๆ 1-2 หลักตรงๆ (ไม่จับรหัสนักเรียน 3-5 หลัก)
+    if (/^\d{1,2}$/.test(s)) {
+        return parseInt(s, 10);
     }
     
     return fallback;
@@ -3094,6 +3429,7 @@ window.handleNoticeClick = function(studentId, fullName, gradeRoom, docType, ful
 };
 
 function processNoticeClick(studentId, fullName, gradeRoom, docType, fullDocType, role, name, explicitCount) {
+    studentId = normalizeStudentId5(studentId);
     if (!fullName) {
         const found = (typeof students !== 'undefined' && students) ? students.find(s => s.studentId === studentId) : null;
         if (found && found.fullName) fullName = found.fullName;
@@ -3126,7 +3462,8 @@ function processNoticeClick(studentId, fullName, gradeRoom, docType, fullDocType
     }
 
     if (!savedParentSign && typeof documentsData !== 'undefined' && documentsData.length > 0) {
-        const existingDoc = documentsData.find(d => d.studentId === studentId && (d.documentType === fullDocType || d.documentType === docType));
+        const existingDoc = documentsData.find(d => d.studentId === studentId && d.documentType === fullDocType) ||
+                            documentsData.find(d => d.studentId === studentId && d.documentType === docType);
         if (existingDoc && existingDoc.signatureBase64) {
             savedParentSign = existingDoc.signatureBase64;
         }
@@ -3216,16 +3553,18 @@ window.handleTeacherSelectChange = function(role) {
 };
 
 window.openNoticeActionModal = function(studentId, fullName, gradeRoom, docType, fullDocType, role, backendKey, explicitCount) {
+    const normSid = normalizeStudentId5(studentId);
     const parsedNoticeCount = explicitCount ? parseInt(explicitCount, 10) : extractNoticeCount(fullDocType, 1);
+    const activeBackendKey = backendKey || `${normSid}|${docType}|ครั้งที่${parsedNoticeCount}`;
     currentSigningStudent = { 
-        studentId, 
+        studentId: normSid, 
         fullName, 
         gradeRoom, 
         docType, 
         fullDocType, 
         documentType: fullDocType, 
         noticeCount: parsedNoticeCount, 
-        backendKey: backendKey || `${studentId}|${docType}|ครั้งที่${parsedNoticeCount}` 
+        backendKey: activeBackendKey 
     };
     
     document.getElementById("at-risk-action-title").innerText = `รายชื่อลงนาม`;
@@ -3237,9 +3576,14 @@ window.openNoticeActionModal = function(studentId, fullName, gradeRoom, docType,
     document.getElementById("group-action-sa").style.display = "block";
     
     let teacherOptions = '<option value="">- เลือกครู -</option>';
+    const teacherNameSet = new Set();
     if (typeof users !== 'undefined') {
         users.forEach(u => {
-            teacherOptions += `<option value="${u.name}">${u.name}</option>`;
+            const safeName = String(u.name || "").trim();
+            if (!safeName) return;
+            teacherNameSet.add(safeName);
+            const escName = escapeHtml(safeName);
+            teacherOptions += `<option value="${escName}">${escName}</option>`;
         });
     }
     
@@ -3257,30 +3601,29 @@ window.openNoticeActionModal = function(studentId, fullName, gradeRoom, docType,
     window.tempSaSign = "";
     window.tempParentSign = "";
     
-    if (atRiskTeachersCache && atRiskTeachersCache[backendKey]) {
-        savedHr = atRiskTeachersCache[backendKey].hr || "";
-        savedSa = atRiskTeachersCache[backendKey].sa || "";
-        savedParentName = atRiskTeachersCache[backendKey].parentName || "";
-        window.tempHrSign = atRiskTeachersCache[backendKey].hrSign || "";
-        window.tempSaSign = atRiskTeachersCache[backendKey].saSign || "";
-        window.tempParentSign = atRiskTeachersCache[backendKey].parentSign || atRiskTeachersCache[backendKey].signatureBase64 || "";
-        savedDocDate = atRiskTeachersCache[backendKey].docDate || "";
-        savedReason = atRiskTeachersCache[backendKey].reason || "";
+    const cachedRecord = atRiskTeachersCache ? (
+        atRiskTeachersCache[activeBackendKey] ||
+        atRiskTeachersCache[`${normSid}|${docType}|ครั้งที่${parsedNoticeCount}`] ||
+        atRiskTeachersCache[`${normSid}|${docType}|${parsedNoticeCount}`] ||
+        atRiskTeachersCache[`${normSid}|${docType}_ครั้งที่${parsedNoticeCount}`]
+    ) : null;
+    if (cachedRecord) {
+        savedHr = cachedRecord.hr || "";
+        savedSa = cachedRecord.sa || "";
+        savedParentName = cachedRecord.parentName || "";
+        window.tempHrSign = cachedRecord.hrSign || "";
+        window.tempSaSign = cachedRecord.saSign || "";
+        window.tempParentSign = cachedRecord.parentSign || cachedRecord.signatureBase64 || "";
+        savedDocDate = cachedRecord.docDate || "";
+        savedReason = cachedRecord.reason || "";
     }
 
     if (!window.tempParentSign && typeof documentsData !== 'undefined' && documentsData.length > 0) {
-        const existingDoc = documentsData.find(d => d.studentId === studentId && (d.documentType === fullDocType || d.documentType === docType));
+        const existingDoc = documentsData.find(d => normalizeStudentId5(d.studentId) === normSid && (d.documentType === fullDocType || d.documentType === docType));
         if (existingDoc && existingDoc.signatureBase64) {
             window.tempParentSign = existingDoc.signatureBase64;
         }
     }
-    
-function isReasonTextStr(s) {
-    if (!s) return false;
-    const str = String(s).trim();
-    const keywords = ["แจ้งว่า", "ลาออก", "ตื่นสาย", "ป่วย", "ลากิจ", "ฝนตก", "เนื่องจาก", "เพราะ", "ติดธุระ", "ย้าย", "ไม่มา", "ขาดเรียน", "รับรองแพทย์", "อุบัติเหตุ", "ไปต่างจังหวัด", "ธุระ"];
-    return keywords.some(kw => str.includes(kw));
-}
 
     const parentNameInput = document.getElementById("action-parent-name-input");
     if (parentNameInput) {
@@ -3296,61 +3639,63 @@ function isReasonTextStr(s) {
         reasonInput.value = savedReason;
     }
     
-    // ตั้งค่าช่องวันที่: ถ้ามีวันที่เคยบันทึกไว้ให้ใช้วันที่นั้น ถ้าไม่มีให้ใช้วันนี้ (YYYY-MM-DD)
+    // ตั้งค่าช่องวันที่: ถ้ามีวันที่เคยบันทึกไว้ให้ใช้วันที่นั้น ถ้าไม่มีให้ใช้วันนี้ (YYYY-MM-DD local)
     const docDateInput = document.getElementById("action-doc-date");
     if (docDateInput) {
-        if (savedDocDate) {
-            docDateInput.value = savedDocDate;
-        } else {
-            const today = new Date();
-            const y = today.getFullYear();
-            const m = String(today.getMonth() + 1).padStart(2, '0');
-            const d = String(today.getDate()).padStart(2, '0');
-            docDateInput.value = `${y}-${m}-${d}`;
-        }
+        docDateInput.value = savedDocDate || getLocalDateString();
     }
     
+    if (savedHr && !teacherNameSet.has(savedHr)) {
+        const opt = document.createElement("option");
+        opt.value = savedHr;
+        opt.textContent = savedHr;
+        hrSelect.appendChild(opt);
+    }
+    if (savedSa && !teacherNameSet.has(savedSa)) {
+        const opt = document.createElement("option");
+        opt.value = savedSa;
+        opt.textContent = savedSa;
+        saSelect.appendChild(opt);
+    }
     if (savedHr) hrSelect.value = savedHr;
     if (savedSa) saSelect.value = savedSa;
     
-    // สิทธิ์การเลือกชื่อครู (Role-based Blocking)
-    if (role === 'ครูที่ปรึกษา' || role === 'ครูผู้สอน') {
-        saSelect.disabled = true;
-        saSelect.title = "คุณไม่มีสิทธิ์เปลี่ยนชื่อหัวหน้ากิจการนักเรียน";
-    } else {
-        saSelect.disabled = false;
-        saSelect.title = "";
-    }
+    // เปิดให้เลือก/สลับชื่อหัวหน้ากิจการนักเรียนได้เพื่อความสะดวกของครูหลายคน
+    saSelect.disabled = false;
+    saSelect.title = "";
     
     // แสดงลายเซ็นถ้ามี
     const hrPreview = document.getElementById("hr-signature-preview");
     const hrContainer = document.getElementById("hr-signature-preview-container");
-    if (window.tempHrSign) {
-        hrPreview.src = window.tempHrSign;
+    const safeHrSign = getSafeImageSrc(window.tempHrSign);
+    if (safeHrSign) {
+        hrPreview.src = safeHrSign;
         hrContainer.style.display = "block";
     } else {
         hrContainer.style.display = "none";
-        hrPreview.src = "";
+        hrPreview.removeAttribute("src");
     }
     
     const saPreview = document.getElementById("sa-signature-preview");
     const saContainer = document.getElementById("sa-signature-preview-container");
-    if (window.tempSaSign) {
-        saPreview.src = window.tempSaSign;
+    const safeSaSign = getSafeImageSrc(window.tempSaSign);
+    if (safeSaSign) {
+        saPreview.src = safeSaSign;
         saContainer.style.display = "block";
     } else {
         saContainer.style.display = "none";
-        saPreview.src = "";
+        saPreview.removeAttribute("src");
     }
     
     const parentPreview = document.getElementById("parent-signature-preview");
     const parentContainer = document.getElementById("parent-signature-preview-container");
-    if (window.tempParentSign) {
-        parentPreview.src = window.tempParentSign;
+    const safeParentSign = getSafeImageSrc(window.tempParentSign);
+    if (safeParentSign) {
+        parentPreview.src = safeParentSign;
         parentContainer.style.display = "block";
     } else {
         parentContainer.style.display = "none";
-        parentPreview.src = "";
+        parentPreview.removeAttribute("src");
     }
     
     if (!window.tempHrSign && hrSelect.value) handleTeacherSelectChange('hr');
@@ -3360,16 +3705,52 @@ function isReasonTextStr(s) {
 };
 
 function switchView(viewName) {
+    const popup = document.getElementById("dock-popup-student-affairs");
+    if (popup) popup.style.display = "none";
+    const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+    if (sidebarBackdrop) sidebarBackdrop.style.display = "none";
+
+    // Redirect views immediately
+    if (viewName === "misconduct") {
+        window.location.href = "misconduct.html";
+        return;
+    } else if (viewName === "at-risk") {
+        window.location.href = "at-risk.html";
+        return;
+    } else if (viewName === "pk11") {
+        window.location.href = "pk11.html";
+        return;
+    } else if (viewName === "clean5s") {
+        window.location.href = "clean5s.html";
+        return;
+    } else if (viewName === "haircut") {
+        window.location.href = "haircut.html";
+        return;
+    } else if (viewName === "mental-eval") {
+        window.location.href = "mental.html?tab=eval";
+        return;
+    } else if (viewName === "eval-report") {
+        window.location.href = "mental.html?tab=report";
+        return;
+    }
+
+    // Fallback cleanly if target view doesn't exist or attendance-check requested without room
+    if (viewName === "attendance-check" && !selectedRoom) {
+        viewName = "home";
+    }
+    const targetViewEl = document.getElementById(`view-${viewName}`);
+    if (!targetViewEl) {
+        viewName = "home";
+    }
+
     currentView = viewName;
     window.scrollTo(0, 0);
     
     // ปิด Start Menu อัตโนมัติเมื่อเลือกเมนู
     const sidebar = document.querySelector(".sidebar");
-    const sidebarBackdrop = document.getElementById("sidebar-backdrop");
     const startMenuBtn = document.getElementById("start-menu-btn");
     if (sidebar) sidebar.classList.remove("active");
     if (startMenuBtn) startMenuBtn.classList.remove("active");
-    if (sidebarBackdrop) sidebarBackdrop.style.display = "none";
     
     // อัปเดตหัวข้อแถบด้านบนสุดตามหน้าจอที่กำลังเปิดทำงาน
     const pageTitleEl = document.getElementById("header-page-title");
@@ -3378,20 +3759,6 @@ function switchView(viewName) {
             pageTitleEl.innerText = "หน้าแรก";
         } else if (viewName === "stats") {
             pageTitleEl.innerText = "สถิติเข้าเรียน";
-        } else if (viewName === "misconduct") {
-            pageTitleEl.innerText = "แจ้งพฤติกรรมนักเรียน";
-        } else if (viewName === "at-risk") {
-            pageTitleEl.innerText = "ติดตามนักเรียน";
-        } else if (viewName === "pk11") {
-            pageTitleEl.innerText = "ขออนุญาตออกนอกบริเวณ (ป.ค.11)";
-        } else if (viewName === "clean5s") {
-            pageTitleEl.innerText = "ประเมินความสะอาด (5ส.)";
-        } else if (viewName === "haircut") {
-            pageTitleEl.innerText = "ตรวจระเบียบทรงผม";
-        } else if (viewName === "mental-eval") {
-            pageTitleEl.innerText = "แบบประเมินสุขภาพจิตนักเรียน";
-        } else if (viewName === "eval-report") {
-            pageTitleEl.innerText = "รายงานผลการประเมิน";
         } else if (viewName === "attendance-check") {
             pageTitleEl.innerText = `เช็คชื่อห้อง ${selectedRoom ? selectedRoom.grade + '/' + selectedRoom.room : ''}`;
         }
@@ -3415,13 +3782,14 @@ function switchView(viewName) {
     const backBtn = document.getElementById("shortcut-back");
     const backSep = document.getElementById("mobile-back-separator");
     if (backBtn && backSep) {
-        if (viewName === "attendance-check" || viewName === "stats" || viewName === "misconduct" || viewName === "at-risk" || viewName === "pk11" || viewName === "clean5s" || viewName === "haircut" || viewName === "mental-eval" || viewName === "eval-report") {
+        if (viewName === "attendance-check" || viewName === "stats") {
             backBtn.style.setProperty("display", "flex", "important");
             backSep.style.setProperty("display", "block", "important");
             backBtn.classList.add("show-on-mobile");
             backSep.classList.add("show-on-mobile");
-            // Remove active dot from other dock items since we are in an inner page
-            document.querySelectorAll(".dock-item").forEach(btn => btn.classList.remove("active"));
+            if (!activeShortcut) {
+                document.querySelectorAll(".dock-item").forEach(btn => btn.classList.remove("active"));
+            }
         } else {
             backBtn.style.setProperty("display", "none", "important");
             backSep.style.setProperty("display", "none", "important");
@@ -3442,48 +3810,8 @@ function switchView(viewName) {
             populateStatsRoomDropdown();
             fetchAndRenderStats();
         });
-    } else if (viewName === "misconduct") {
-        window.location.href = "misconduct.html";
-        return;
-    } else if (viewName === "at-risk") {
-        window.location.href = "at-risk.html";
-        return;
-    } else if (viewName === "pk11") {
-        window.location.href = "pk11.html";
-        return;
-    } else if (viewName === "clean5s") {
-        window.location.href = "clean5s.html";
-        return;
-    } else if (viewName === "haircut") {
-        window.location.href = "haircut.html";
-        return;
-    } else if (viewName === "mental-eval") {
-        window.location.href = "mental.html?tab=eval";
-        return;
-    } else if (viewName === "eval-report") {
-        window.location.href = "mental.html?tab=report";
-        return;
     } else if (viewName === "attendance-check") {
         document.getElementById("view-attendance-check")?.classList.add("active");
-    }
-    
-    // เปิด/ปิด FAB ผ่อนผันเฉพาะเมื่อเปิดหน้าติดตาม นร
-    const fabExemption = document.getElementById("fab-exemption");
-    if (fabExemption) {
-        if (viewName === "at-risk") fabExemption.style.display = "inline-flex";
-        else fabExemption.style.display = "none";
-    }
-    
-    // เปิด/ปิด FAB ประเมิน 5ส.
-    const clean5sFab = document.getElementById("clean5s-fab-btn");
-    if (clean5sFab) {
-        if (viewName === "clean5s") {
-            clean5sFab.classList.add("is-active-view");
-            clean5sFab.style.setProperty("display", "flex", "important");
-        } else {
-            clean5sFab.classList.remove("is-active-view");
-            clean5sFab.style.setProperty("display", "none", "important");
-        }
     }
 }
 
@@ -3563,7 +3891,7 @@ window.renderAtRiskStudents = async function() {
         });
         
         students.forEach(s => {
-            if (logCounts[s.studentId]) {
+            if (countsMap[s.studentId] && logCounts[s.studentId]) {
                 countsMap[s.studentId].absent = Math.max(countsMap[s.studentId].absent, logCounts[s.studentId].absent);
                 countsMap[s.studentId].late = Math.max(countsMap[s.studentId].late, logCounts[s.studentId].late);
             }
@@ -3579,11 +3907,13 @@ window.renderAtRiskStudents = async function() {
     });
     
     // อัปเดตตัวเลขแจ้งเตือน
-    if (atRiskList.length > 0) {
-        badge.innerText = atRiskList.length;
-        badge.style.display = "inline-block";
-    } else {
-        badge.style.display = "none";
+    if (badge) {
+        if (atRiskList.length > 0) {
+            badge.innerText = atRiskList.length;
+            badge.style.display = "inline-block";
+        } else {
+            badge.style.display = "none";
+        }
     }
     
     // 4. แสดงผล
@@ -3595,18 +3925,22 @@ window.renderAtRiskStudents = async function() {
     const filterValue = document.getElementById('at-risk-filter') ? document.getElementById('at-risk-filter').value : 'all';
     const roomFilterSelect = document.getElementById('at-risk-room-filter');
     
-    // Populate room filter options if needed
+    // Populate room filter options if needed (อัปเดตใหม่หากรอบแรก students ยังโหลดไม่ครบ)
     if (roomFilterSelect) {
         const savedValue = roomFilterSelect.value;
-        if (!roomFilterSelect.getAttribute('data-populated') || roomFilterSelect.options.length <= 1) {
+        const hasFullStudentsNow = !!(students && students.length > 0);
+        const needsPopulate = !roomFilterSelect.getAttribute('data-populated') ||
+            roomFilterSelect.options.length <= 1 ||
+            (hasFullStudentsNow && roomFilterSelect.dataset.hadStudents !== 'true');
+        if (needsPopulate) {
             roomFilterSelect.setAttribute('data-populated', 'true');
+            roomFilterSelect.dataset.hadStudents = hasFullStudentsNow ? 'true' : 'false';
             
             while (roomFilterSelect.options.length > 1) {
                 roomFilterSelect.remove(1);
             }
             
-            // Build room list from all students in system for full completeness
-            const allSchoolRooms = (students && students.length > 0) ? 
+            const allSchoolRooms = hasFullStudentsNow ? 
                 [...new Set(students.map(s => `${s.grade}/${s.room}`))].sort((a, b) => a.localeCompare(b, 'th', { numeric: true })) :
                 [...new Set(atRiskList.map(s => `${s.grade}/${s.room}`))].sort((a, b) => a.localeCompare(b, 'th', { numeric: true }));
                 
@@ -3631,9 +3965,9 @@ window.renderAtRiskStudents = async function() {
     }
     
     if (filterValue === 'active') {
-        filteredList = filteredList.filter(s => !exemptionsCache || !exemptionsCache[s.studentId]);
+        filteredList = filteredList.filter(s => !isStudentExempted(s.studentId, 'ALL'));
     } else if (filterValue === 'exempted') {
-        filteredList = filteredList.filter(s => exemptionsCache && exemptionsCache[s.studentId]);
+        filteredList = filteredList.filter(s => isStudentExempted(s.studentId, 'ALL'));
     } else if (filterValue === 'absent') {
         filteredList = filteredList.filter(s => s.absent >= 3);
     } else if (filterValue === 'late') {
@@ -3663,17 +3997,8 @@ window.renderAtRiskStudents = async function() {
         return;
     }
     
-    let teacherOptions = '<option value="">- เลือกครู -</option>';
-    if (typeof users !== 'undefined') {
-        users.forEach(u => {
-            teacherOptions += `<option value="${u.name}">${u.name}</option>`;
-        });
-    }
-    
     filteredList.forEach((s, index) => {
         let statsText = "";
-        let docType = "";
-        let noticeCount = 1;
         
         if (s.absent >= 9) statsText += `<div class="at-risk-stat-badge" style="border: 1px solid #fee2e2; color: #b91c1c;"><span>ขาด</span> <strong>${s.absent}</strong></div>`;
         else if (s.absent >= 6) statsText += `<div class="at-risk-stat-badge" style="border: 1px solid #ffedd5; color: #c2410c;"><span>ขาด</span> <strong>${s.absent}</strong></div>`;
@@ -3684,13 +4009,13 @@ window.renderAtRiskStudents = async function() {
         else if (s.late >= 3) statsText += `<div class="at-risk-stat-badge" style="border: 1px solid #f1f5f9; color: #475569;"><span>สาย</span> <strong>${s.late}</strong></div>`;
 
         let eligibleDocs = [];
-        if (s.absent >= 3) eligibleDocs.push({ type: "ป.ค.9", count: 1 });
-        if (s.absent >= 6) eligibleDocs.push({ type: "ป.ค.9", count: 2 });
-        if (s.absent >= 9) eligibleDocs.push({ type: "ป.ค.9", count: 3 });
+        if (s.absent >= 3 && !isStudentExempted(s.studentId, 'ป.ค.9')) eligibleDocs.push({ type: "ป.ค.9", count: 1 });
+        if (s.absent >= 6 && !isStudentExempted(s.studentId, 'ป.ค.9')) eligibleDocs.push({ type: "ป.ค.9", count: 2 });
+        if (s.absent >= 9 && !isStudentExempted(s.studentId, 'ป.ค.9')) eligibleDocs.push({ type: "ป.ค.9", count: 3 });
         
-        if (s.late >= 3) eligibleDocs.push({ type: "ป.ค.8", count: 1 });
-        if (s.late >= 5) eligibleDocs.push({ type: "ป.ค.8", count: 2 });
-        if (s.late >= 8) eligibleDocs.push({ type: "ป.ค.8", count: 3 });
+        if (s.late >= 3 && !isStudentExempted(s.studentId, 'ป.ค.8')) eligibleDocs.push({ type: "ป.ค.8", count: 1 });
+        if (s.late >= 5 && !isStudentExempted(s.studentId, 'ป.ค.8')) eligibleDocs.push({ type: "ป.ค.8", count: 2 });
+        if (s.late >= 8 && !isStudentExempted(s.studentId, 'ป.ค.8')) eligibleDocs.push({ type: "ป.ค.8", count: 3 });
 
         let buttonsHtmlInner = '';
         
@@ -3710,8 +4035,11 @@ window.renderAtRiskStudents = async function() {
                 cachedParentSign = atRiskTeachersCache[backendKey].parentSign || atRiskTeachersCache[backendKey].signatureBase64 || "";
             }
             
-            // เช็คสถานะผู้ปกครองเซ็น (ทั้งจาก atRiskTeachersCache และ documentsData)
-            const existingDoc = (typeof documentsData !== 'undefined' && documentsData) ? documentsData.find(d => d.studentId === s.studentId && (d.documentType === fullDocType || d.documentType === docType)) : null;
+            // เช็คสถานะผู้ปกครองเซ็น (จับคู่แบบเจาะจงครั้งที่ก่อน)
+            const existingDoc = (typeof documentsData !== 'undefined' && documentsData)
+                ? (documentsData.find(d => d.studentId === s.studentId && d.documentType === fullDocType) ||
+                   documentsData.find(d => d.studentId === s.studentId && d.documentType === docType))
+                : null;
             const docParentSign = (existingDoc && existingDoc.signatureBase64) ? existingDoc.signatureBase64 : "";
             const isParentSigned = (cachedParentSign && cachedParentSign.length > 50) || (docParentSign && docParentSign.length > 50);
             
@@ -3723,19 +4051,15 @@ window.renderAtRiskStudents = async function() {
             let icon = docType === "ป.ค.9" ? "fa-user-slash" : "fa-clock";
             
             if (isParentSigned) {
-                // 3. ผปค เซ็นแล้ว -> ฟ้าพาสเทล (Pastel Blue)
                 btnStyle += " background-color: #bae6fd; color: #0369a1; border: 1px solid #7dd3fc; box-shadow: 0 2px 6px rgba(56,189,248,0.25);";
                 icon = "fa-circle-check";
             } else if (savedHr && savedSa) {
-                // 2. ครูเซ็นครบสองคน -> เขียวพาสเทล (Pastel Green)
                 btnStyle += " background-color: #bbf7d0; color: #15803d; border: 1px solid #86efac; box-shadow: 0 2px 6px rgba(74,222,128,0.25);";
                 icon = "fa-user-check";
             } else if (savedHr || savedSa) {
-                // 1. ครูหรือกิจการคนใดคนหนึ่งเซ็น -> ม่วงพาสเทล (Pastel Purple)
                 btnStyle += " background-color: #e9d5ff; color: #6b21a8; border: 1px solid #d8b4fe; box-shadow: 0 2px 6px rgba(192,132,252,0.25);";
                 icon = savedHr ? "fa-user-shield" : "fa-pen-fancy";
             } else {
-                // ยังไม่เซ็น -> แดงพาสเทล (ขาด) / ส้มพาสเทล (สาย)
                 if (docType === "ป.ค.9") {
                     btnStyle += " background-color: #ffe4e6; color: #9f1239; border: 1px solid #fecdd3;";
                 } else {
@@ -3743,32 +4067,32 @@ window.renderAtRiskStudents = async function() {
                 }
             }
             
-            buttonsHtmlInner += `<button class="${btnClass}" style="${btnStyle}" onclick="handleNoticeClick('${s.studentId}', '${s.fullName}', '${s.grade}/${s.room}', '${docType}', '${fullDocType}', ${noticeCount})">
+            buttonsHtmlInner += `<button class="${btnClass}" style="${btnStyle}" data-sid="${escapeHtml(s.studentId)}" data-name="${escapeHtml(s.fullName)}" data-room="${escapeHtml(s.grade + '/' + s.room)}" data-doctype="${escapeHtml(docType)}" data-fulldoc="${escapeHtml(fullDocType)}" data-count="${noticeCount}" onclick="handleNoticeClick(this.dataset.sid, this.dataset.name, this.dataset.room, this.dataset.doctype, this.dataset.fulldoc, Number(this.dataset.count))">
                 <i class="fa-solid ${icon}"></i> ${btnText}
             </button>`;
         });
 
-        const ex = (exemptionsCache && exemptionsCache[s.studentId]) ? exemptionsCache[s.studentId] : null;
-        let actionsHtml = "";
+        const normId = normalizeStudentId5(s.studentId);
+        const ex = (exemptionsCache && (exemptionsCache[normId] || exemptionsCache[s.studentId])) ? (exemptionsCache[normId] || exemptionsCache[s.studentId]) : null;
+        let exBannerHtml = "";
         if (ex) {
-            actionsHtml = `<div onclick="openExemptionDetailModal('${s.studentId}')" style="display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; cursor: pointer; transition: all 0.2s;" onmouseover="this.style.background='#d1fae5';" onmouseout="this.style.background='#ecfdf5';" title="คลิกเพื่อดูรายละเอียดและประวัติเอกสารย้อนหลัง">
+            exBannerHtml = `<div data-sid="${escapeHtml(normId)}" onclick="openExemptionDetailModal(this.dataset.sid)" style="display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; cursor: pointer; transition: all 0.2s;" onmouseover="this.style.background='#d1fae5';" onmouseout="this.style.background='#ecfdf5';" title="คลิกเพื่อดูรายละเอียดและประวัติเอกสารย้อนหลัง">
                 <span style="display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;">
                     <i class="fa-solid fa-user-shield" style="font-size: 14px; flex-shrink: 0;"></i>
-                    <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><strong>ผ่อนผัน (${ex.type || 'ทั้งหมด'}):</strong> ${ex.reason || 'ผ่อนผันการติดตาม'}</span>
+                    <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><strong>ผ่อนผัน (${escapeHtml(ex.type || 'ทั้งหมด')}):</strong> ${escapeHtml(ex.reason || 'ผ่อนผันการติดตาม')}</span>
                 </span>
                 <span style="font-size: 11px; font-weight: 600; flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; background: rgba(4, 120, 87, 0.12); color: #047857; padding: 3px 10px; border-radius: 12px; margin-left: 8px;">
                     <i class="fa-solid fa-circle-info"></i> รายละเอียด
                 </span>
             </div>`;
-        } else {
-            actionsHtml = buttonsHtmlInner;
         }
+        const actionsHtml = exBannerHtml + buttonsHtmlInner;
 
         const card = document.createElement("div");
         card.className = "room-card";
         card.style.marginBottom = "0";
         card.style.cursor = "default";
-        if (ex) {
+        if (ex && !buttonsHtmlInner) {
             card.style.background = "linear-gradient(135deg, rgba(16, 185, 129, 0.05) 0%, rgba(255, 255, 255, 0.8) 100%)";
             card.style.border = "1px solid rgba(16, 185, 129, 0.3)";
         } else {
@@ -3784,13 +4108,13 @@ window.renderAtRiskStudents = async function() {
                 <!-- แถว 1: ข้อมูลนักเรียน และ ป้ายสรุปขาด/สาย -->
                 <div class="at-risk-card-top">
                     <div style="display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; overflow: hidden;">
-                        <div style="display: flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; background: ${ex ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.12)'}; border-radius: 50%; color: ${ex ? '#047857' : '#dc2626'}; font-size: 12px; font-weight: 700; flex-shrink: 0;">
+                        <div style="display: flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; background: ${(ex && !buttonsHtmlInner) ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.12)'}; border-radius: 50%; color: ${(ex && !buttonsHtmlInner) ? '#047857' : '#dc2626'}; font-size: 12px; font-weight: 700; flex-shrink: 0;">
                             ${index + 1}
                         </div>
-                        <h3 class="room-card-title" style="margin: 0; white-space: nowrap; flex-shrink: 0;">${s.grade}/${s.room}</h3>
-                        <div class="room-card-count desktop-only" style="color: var(--text-muted); flex-shrink: 0;">${s.studentId}</div>
+                        <h3 class="room-card-title" style="margin: 0; white-space: nowrap; flex-shrink: 0;">${escapeHtml(s.grade)}/${escapeHtml(s.room)}</h3>
+                        <div class="room-card-count desktop-only" style="color: var(--text-muted); flex-shrink: 0;">${escapeHtml(s.studentId)}</div>
                         <div class="at-risk-student-name">
-                            ${s.fullName}
+                            ${escapeHtml(s.fullName)}
                         </div>
                     </div>
                     
@@ -3810,6 +4134,7 @@ window.renderAtRiskStudents = async function() {
 };
 
 window.openPreviewDirectly = async function(studentId, fullName, gradeRoom, docType, fullDocType, explicitCount) {
+    studentId = normalizeStudentId5(studentId);
     const parsedNoticeCount = explicitCount ? parseInt(explicitCount, 10) : extractNoticeCount(fullDocType, 1);
     currentSigningStudent = {
         studentId: studentId,
@@ -3828,21 +4153,26 @@ window.openPreviewDirectly = async function(studentId, fullName, gradeRoom, docT
         saved = { ...atRiskTeachersCache[backendKey] };
     }
     
-    // โหลดลายเซ็นผู้ปกครองจาก documentsData (หากบันทึกจากหน้าเอกสารโดยตรง)
+    // โหลดลายเซ็นผู้ปกครองจาก documentsData (จับคู่แบบเจาะจงครั้งที่ก่อน)
     if (typeof documentsData !== 'undefined' && documentsData.length > 0) {
-        const existingDoc = documentsData.find(d => d.studentId === studentId && (d.documentType === fullDocType || d.documentType === docType));
+        const existingDoc = documentsData.find(d => d.studentId === studentId && d.documentType === fullDocType) ||
+                            documentsData.find(d => d.studentId === studentId && d.documentType === docType);
         if (existingDoc && existingDoc.signatureBase64) {
             if (!saved.parentSign) saved.parentSign = existingDoc.signatureBase64;
         }
     }
     
+    let cleanParentName = saved.parentName || '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cleanParentName) || /^\d{8}$/.test(cleanParentName) || isReasonTextStr(cleanParentName)) {
+        cleanParentName = '';
+    }
     currentSigningStudent.homeroomTeacher = saved.hr || '...........................................';
     currentSigningStudent.headOfStudentAffairs = saved.sa || '...........................................';
     currentSigningStudent.hrSign = saved.hrSign;
     currentSigningStudent.saSign = saved.saSign;
-    currentSigningStudent.parentName = saved.parentName;
+    currentSigningStudent.parentName = cleanParentName;
     currentSigningStudent.parentSign = saved.parentSign || saved.signatureBase64;
-    currentSigningStudent.signatureBase64 = saved.parentSign || saved.signatureBase64; // Ensure compatibility
+    currentSigningStudent.signatureBase64 = saved.parentSign || saved.signatureBase64;
     currentSigningStudent.reason = saved.reason || "";
     currentSigningStudent.docDate = saved.docDate || "";
     
@@ -3856,7 +4186,7 @@ window.closeAtRiskActionModal = function() {
 };
 
 window.saveAtRiskTeachers = async function() {
-    if (!currentSigningStudent) return;
+    if (!currentSigningStudent) return false;
     
     const hrSelect = document.getElementById("action-hr-select").value;
     const saSelect = document.getElementById("action-sa-select").value;
@@ -3867,7 +4197,7 @@ window.saveAtRiskTeachers = async function() {
     const docDateInput = document.getElementById("action-doc-date");
     const docDateVal = docDateInput && docDateInput.value ? docDateInput.value : "";
     
-    const sId = currentSigningStudent.studentId;
+    const sId = normalizeStudentId5(currentSigningStudent.studentId);
     const dType = currentSigningStudent.docType;
     
     let nCount = currentSigningStudent.noticeCount;
@@ -3877,7 +4207,7 @@ window.saveAtRiskTeachers = async function() {
     if (!nCount && currentSigningStudent.backendKey) {
         nCount = extractNoticeCount(currentSigningStudent.backendKey);
     }
-    nCount = parseInt(nCount) || 1;
+    nCount = parseInt(nCount, 10) || 1;
     currentSigningStudent.noticeCount = nCount;
     
     const backendKey = currentSigningStudent.backendKey || `${sId}|${dType}|ครั้งที่${nCount}`;
@@ -3914,89 +4244,93 @@ window.saveAtRiskTeachers = async function() {
         saved.parentSign = saved.signatureBase64;
     }
     
-    currentSigningStudent.parentSign = saved.parentSign;
-    currentSigningStudent.signatureBase64 = saved.parentSign;
-    currentSigningStudent.hrSign = saved.hrSign;
-    currentSigningStudent.saSign = saved.saSign;
-    currentSigningStudent.parentName = saved.parentName;
-    currentSigningStudent.reason = saved.reason;
-    
     if (docDateVal) {
         saved.docDate = docDateVal;
     }
     
-    // บันทึกลง Cache ให้ครบทุกรูปแบบคีย์เพื่อให้ UI สะท้อนผลทันที
-    if (!atRiskTeachersCache) atRiskTeachersCache = {};
-    atRiskTeachersCache[backendKey] = saved;
-    atRiskTeachersCache[`${sId}|${dType}|ครั้งที่${nCount}`] = saved;
-    atRiskTeachersCache[`${sId}|${dType}|${nCount}`] = saved;
-    atRiskTeachersCache[`${sId}|${dType}_ครั้งที่${nCount}`] = saved;
-    
-    // อัปเดต documentsData ด้วยเพื่อความสอดคล้อง
-    if (typeof documentsData !== 'undefined' && documentsData) {
-        const fullDocType = currentSigningStudent.fullDocType || `${dType}_ครั้งที่${nCount}`;
-        const studentId = currentSigningStudent.studentId;
-        const docIdx = documentsData.findIndex(d => d.studentId === studentId && (d.documentType === fullDocType || d.documentType === dType));
-        if (saved.parentSign && saved.parentSign.length > 50) {
-            if (docIdx >= 0) {
-                documentsData[docIdx].signatureBase64 = saved.parentSign;
-            } else {
-                documentsData.push({
-                    studentId: studentId,
-                    documentType: fullDocType,
-                    signatureBase64: saved.parentSign
-                });
-            }
-        } else if (saved.parentSign === "" && docIdx >= 0) {
-            documentsData[docIdx].signatureBase64 = "";
-        }
-    }
-    
-    if (typeof renderAtRiskStudents === 'function') renderAtRiskStudents();
-    
-    // บันทึกไปยัง Supabase Database
+    // บันทึกลง Supabase Database ก่อน จึงค่อยอัปเดต Cache และปิดหน้าต่าง
     const db = getSupabase();
-    if (db) {
-        try {
-            const hrTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.name === saved.hr || u.code === saved.hr) : null;
-            const saTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.name === saved.sa || u.code === saved.sa) : null;
-            const hrCode = hrTeacher ? (hrTeacher.code || hrTeacher.name) : (saved.hr || '');
-            const saCode = saTeacher ? (saTeacher.code || saTeacher.name) : (saved.sa || '');
-
-            // Upload signatures to Supabase Storage if they are in Base64 format
-            const isPk8 = dType.includes('8');
-            const targetTable = isPk8 ? 'pk8' : 'pk9';
-            const hrSignUrl = await uploadSignatureToSupabase(saved.hrSign, targetTable, `${sId}_${nCount}_hr`);
-            const saSignUrl = await uploadSignatureToSupabase(saved.saSign, targetTable, `${sId}_${nCount}_sa`);
-            const parentSignUrl = await uploadSignatureToSupabase(saved.parentSign, targetTable, `${sId}_${nCount}_parent`);
-
-            saved.hrSign = hrSignUrl;
-            saved.saSign = saSignUrl;
-            saved.parentSign = parentSignUrl;
-            saved.signatureBase64 = parentSignUrl;
-
-            const { error: dbErr } = await db.from(targetTable).upsert({
-                student_id: sId,
-                notice_count: nCount,
-                hr_name: hrCode,
-                sa_name: saCode,
-                parent_name: saved.parentName || '',
-                doc_date: saved.docDate || '',
-                reason: saved.reason || '',
-                hr_sign: hrSignUrl,
-                sa_sign: saSignUrl,
-                parent_sign: parentSignUrl,
-                updated_at: new Date().toISOString()
-            }, { onConflict: 'student_id,notice_count' });
-            if (dbErr) throw dbErr;
-            showToast(`บันทึกข้อมูล ${dType} (ครั้งที่ ${nCount}) ลงฐานข้อมูลสำเร็จ ⚡`, "success");
-        } catch (err) {
-            console.error("Supabase pk8/pk9 save error:", err);
-            showToast("เกิดข้อผิดพลาดในการบันทึกข้อมูล", "error");
-        }
+    if (!db) {
+        showToast("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่", "error");
+        return false;
     }
-    
-    closeAtRiskActionModal();
+
+    setLoader(true);
+    try {
+        const hrTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.name === saved.hr || u.code === saved.hr) : null;
+        const saTeacher = (typeof users !== 'undefined' && users) ? users.find(u => u.name === saved.sa || u.code === saved.sa) : null;
+        const hrCode = hrTeacher ? (hrTeacher.code || hrTeacher.name) : (saved.hr || '');
+        const saCode = saTeacher ? (saTeacher.code || saTeacher.name) : (saved.sa || '');
+
+        const isPk8 = String(dType).includes('8');
+        const targetTable = isPk8 ? 'pk8' : 'pk9';
+        const hrSignUrl = await uploadSignatureToSupabase(saved.hrSign, targetTable, `${sId}_${nCount}_hr`);
+        const saSignUrl = await uploadSignatureToSupabase(saved.saSign, targetTable, `${sId}_${nCount}_sa`);
+        const parentSignUrl = await uploadSignatureToSupabase(saved.parentSign, targetTable, `${sId}_${nCount}_parent`);
+
+        saved.hrSign = hrSignUrl;
+        saved.saSign = saSignUrl;
+        saved.parentSign = parentSignUrl;
+        saved.signatureBase64 = parentSignUrl;
+
+        const { error: dbErr } = await db.from(targetTable).upsert({
+            student_id: sId,
+            notice_count: nCount,
+            hr_name: hrCode,
+            sa_name: saCode,
+            parent_name: saved.parentName || '',
+            doc_date: saved.docDate || '',
+            reason: saved.reason || '',
+            hr_sign: hrSignUrl,
+            sa_sign: saSignUrl,
+            parent_sign: parentSignUrl,
+            updated_at: new Date().toISOString()
+        }, { onConflict: 'student_id,notice_count' });
+        if (dbErr) throw dbErr;
+
+        currentSigningStudent.parentSign = saved.parentSign;
+        currentSigningStudent.signatureBase64 = saved.parentSign;
+        currentSigningStudent.hrSign = saved.hrSign;
+        currentSigningStudent.saSign = saved.saSign;
+        currentSigningStudent.parentName = saved.parentName;
+        currentSigningStudent.reason = saved.reason;
+        currentSigningStudent.docDate = saved.docDate;
+
+        if (!atRiskTeachersCache) atRiskTeachersCache = {};
+        atRiskTeachersCache[backendKey] = saved;
+        atRiskTeachersCache[`${sId}|${dType}|ครั้งที่${nCount}`] = saved;
+        atRiskTeachersCache[`${sId}|${dType}|${nCount}`] = saved;
+        atRiskTeachersCache[`${sId}|${dType}_ครั้งที่${nCount}`] = saved;
+
+        if (typeof documentsData !== 'undefined' && documentsData) {
+            const fullDocType = currentSigningStudent.fullDocType || `${dType}_ครั้งที่${nCount}`;
+            const docIdx = documentsData.findIndex(d => d.studentId === sId && d.documentType === fullDocType);
+            if (saved.parentSign && saved.parentSign.length > 50) {
+                if (docIdx >= 0) {
+                    documentsData[docIdx].signatureBase64 = saved.parentSign;
+                } else {
+                    documentsData.push({
+                        studentId: sId,
+                        documentType: fullDocType,
+                        signatureBase64: saved.parentSign
+                    });
+                }
+            } else if (saved.parentSign === "" && docIdx >= 0) {
+                documentsData[docIdx].signatureBase64 = "";
+            }
+        }
+
+        if (typeof renderAtRiskStudents === 'function') renderAtRiskStudents();
+        showToast(`บันทึกข้อมูล ${dType} (ครั้งที่ ${nCount}) ลงฐานข้อมูลสำเร็จ ⚡`, "success");
+        closeAtRiskActionModal();
+        return true;
+    } catch (err) {
+        console.error("Supabase pk8/pk9 save error:", err);
+        showToast("เกิดข้อผิดพลาดในการบันทึกข้อมูล กรุณาลองใหม่", "error");
+        return false;
+    } finally {
+        setLoader(false);
+    }
 };
 
 /**
@@ -4007,8 +4341,8 @@ async function uploadSignatureToSupabase(dataUrl, folder = 'misc', filename = ''
     if (typeof dataUrl === 'string' && (dataUrl.startsWith('http://') || dataUrl.startsWith('https://'))) {
         return dataUrl;
     }
-    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image')) {
-        return dataUrl;
+    if (typeof dataUrl !== 'string' || !/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(dataUrl)) {
+        return '';
     }
     const db = getSupabase();
     if (!db || !db.storage) return dataUrl;
@@ -4025,11 +4359,12 @@ async function uploadSignatureToSupabase(dataUrl, folder = 'misc', filename = ''
         }
         const blob = new Blob([uInt8Array], { type: contentType });
         
-        const ext = contentType.includes('webp') ? 'webp' : 'png';
+        const extMap = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/png': 'png' };
+        const ext = extMap[contentType.toLowerCase()] || 'png';
         const cleanName = (filename || `sig_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`).replace(/[^a-zA-Z0-9_\-\.]/g, '_');
         const filePath = `${folder}/${cleanName}.${ext}`;
         
-        const { data, error } = await db.storage
+        const { error } = await db.storage
             .from('signatures')
             .upload(filePath, blob, {
                 cacheControl: '3600',
@@ -4064,78 +4399,76 @@ window.migrateExistingSignaturesToStorage = async function() {
     try {
         // 1. แปลงใน pk8 และ pk9
         for (const tbl of ['pk8', 'pk9']) {
-            const { data: pkRows, error: pkErr } = await db.from(tbl).select('*');
-            if (!pkErr && pkRows) {
-                for (const row of pkRows) {
-                    let updated = false;
-                    let hrSign = row.hr_sign;
-                    let saSign = row.sa_sign;
-                    let parentSign = row.parent_sign;
+            const pkRows = await fetchAllSupabaseRows(db, tbl, '*', ['student_id', 'notice_count']);
+            for (const row of (pkRows || [])) {
+                let updated = false;
+                let hrSign = row.hr_sign;
+                let saSign = row.sa_sign;
+                let parentSign = row.parent_sign;
 
-                    if (hrSign && hrSign.startsWith('data:image')) {
-                        hrSign = await uploadSignatureToSupabase(hrSign, tbl, `${row.student_id}_${row.notice_count}_hr`);
-                        updated = true;
-                    }
-                    if (saSign && saSign.startsWith('data:image')) {
-                        saSign = await uploadSignatureToSupabase(saSign, tbl, `${row.student_id}_${row.notice_count}_sa`);
-                        updated = true;
-                    }
-                    if (parentSign && parentSign.startsWith('data:image')) {
-                        parentSign = await uploadSignatureToSupabase(parentSign, tbl, `${row.student_id}_${row.notice_count}_parent`);
-                        updated = true;
-                    }
+                if (hrSign && hrSign.startsWith('data:image')) {
+                    const url = await uploadSignatureToSupabase(hrSign, tbl, `${row.student_id}_${row.notice_count}_hr`);
+                    if (url && url.startsWith('http')) { hrSign = url; updated = true; }
+                }
+                if (saSign && saSign.startsWith('data:image')) {
+                    const url = await uploadSignatureToSupabase(saSign, tbl, `${row.student_id}_${row.notice_count}_sa`);
+                    if (url && url.startsWith('http')) { saSign = url; updated = true; }
+                }
+                if (parentSign && parentSign.startsWith('data:image')) {
+                    const url = await uploadSignatureToSupabase(parentSign, tbl, `${row.student_id}_${row.notice_count}_parent`);
+                    if (url && url.startsWith('http')) { parentSign = url; updated = true; }
+                }
 
-                    if (updated) {
-                        await db.from(tbl).update({
-                            hr_sign: hrSign,
-                            sa_sign: saSign,
-                            parent_sign: parentSign
-                        }).match({
-                            student_id: row.student_id,
-                            notice_count: row.notice_count
-                        });
-                        convertedCount++;
-                    }
+                if (updated) {
+                    const { error: upErr } = await db.from(tbl).update({
+                        hr_sign: hrSign,
+                        sa_sign: saSign,
+                        parent_sign: parentSign
+                    }).match({
+                        student_id: row.student_id,
+                        notice_count: row.notice_count
+                    });
+                    if (upErr) throw upErr;
+                    convertedCount++;
                 }
             }
         }
 
         // 2. แปลงใน pk11
-        const { data: pk11Rows, error: pk11Err } = await db.from('pk11').select('*');
-        if (!pk11Err && pk11Rows) {
-            for (const row of pk11Rows) {
-                let updated = false;
-                let stdSign = row.student_signature;
-                let parSign = row.parent_signature;
-                let hrSign = row.hr_signature;
-                let saSign = row.sa_signature;
+        const pk11Rows = await fetchAllSupabaseRows(db, 'pk11', '*', ['id']);
+        for (const row of (pk11Rows || [])) {
+            let updated = false;
+            let stdSign = row.student_signature;
+            let parSign = row.parent_signature;
+            let hrSign = row.hr_signature;
+            let saSign = row.sa_signature;
 
-                if (stdSign && stdSign.startsWith('data:image')) {
-                    stdSign = await uploadSignatureToSupabase(stdSign, 'pk11', `${row.id}_student`);
-                    updated = true;
-                }
-                if (parSign && parSign.startsWith('data:image')) {
-                    parSign = await uploadSignatureToSupabase(parSign, 'pk11', `${row.id}_parent`);
-                    updated = true;
-                }
-                if (hrSign && hrSign.startsWith('data:image')) {
-                    hrSign = await uploadSignatureToSupabase(hrSign, 'pk11', `${row.id}_hr`);
-                    updated = true;
-                }
-                if (saSign && saSign.startsWith('data:image')) {
-                    saSign = await uploadSignatureToSupabase(saSign, 'pk11', `${row.id}_sa`);
-                    updated = true;
-                }
+            if (stdSign && stdSign.startsWith('data:image')) {
+                const url = await uploadSignatureToSupabase(stdSign, 'pk11', `${row.id}_student`);
+                if (url && url.startsWith('http')) { stdSign = url; updated = true; }
+            }
+            if (parSign && parSign.startsWith('data:image')) {
+                const url = await uploadSignatureToSupabase(parSign, 'pk11', `${row.id}_parent`);
+                if (url && url.startsWith('http')) { parSign = url; updated = true; }
+            }
+            if (hrSign && hrSign.startsWith('data:image')) {
+                const url = await uploadSignatureToSupabase(hrSign, 'pk11', `${row.id}_hr`);
+                if (url && url.startsWith('http')) { hrSign = url; updated = true; }
+            }
+            if (saSign && saSign.startsWith('data:image')) {
+                const url = await uploadSignatureToSupabase(saSign, 'pk11', `${row.id}_sa`);
+                if (url && url.startsWith('http')) { saSign = url; updated = true; }
+            }
 
-                if (updated) {
-                    await db.from('pk11').update({
-                        student_signature: stdSign,
-                        parent_signature: parSign,
-                        hr_signature: hrSign,
-                        sa_signature: saSign
-                    }).eq('id', row.id);
-                    convertedCount++;
-                }
+            if (updated) {
+                const { error: up11Err } = await db.from('pk11').update({
+                    student_signature: stdSign,
+                    parent_signature: parSign,
+                    hr_signature: hrSign,
+                    sa_signature: saSign
+                }).eq('id', row.id);
+                if (up11Err) throw up11Err;
+                convertedCount++;
             }
         }
 
@@ -4151,7 +4484,8 @@ window.migrateExistingSignaturesToStorage = async function() {
 
 window.previewAtRiskDocument = async function() {
     if (!currentSigningStudent) return;
-    await saveAtRiskTeachers(); // รอให้บันทึกเสร็จก่อนพรีวิว
+    const savedOk = await saveAtRiskTeachers(); // รอให้บันทึกสำเร็จก่อนพรีวิว
+    if (!savedOk) return;
     
     const backendKey = currentSigningStudent.backendKey;
     let saved = { hr: "", sa: "", hrSign: "", saSign: "", parentName: "", parentSign: "", docDate: "", reason: "" };
@@ -4159,12 +4493,12 @@ window.previewAtRiskDocument = async function() {
         saved = { ...atRiskTeachersCache[backendKey] };
     }
     
-    // โหลดลายเซ็นผู้ปกครองจาก documentsData (หากบันทึกจากหน้าเอกสารโดยตรง)
     if (typeof documentsData !== 'undefined' && documentsData.length > 0 && currentSigningStudent) {
         const fullDocType = currentSigningStudent.fullDocType;
         const docType = currentSigningStudent.docType;
         const studentId = currentSigningStudent.studentId;
-        const existingDoc = documentsData.find(d => d.studentId === studentId && (d.documentType === fullDocType || d.documentType === docType));
+        const existingDoc = documentsData.find(d => d.studentId === studentId && d.documentType === fullDocType) ||
+                            documentsData.find(d => d.studentId === studentId && d.documentType === docType);
         if (existingDoc && existingDoc.signatureBase64) {
             if (!saved.parentSign) saved.parentSign = existingDoc.signatureBase64;
         }
@@ -4279,68 +4613,39 @@ window.openSignatureFor = function(studentId, fullName, gradeRoom, docType) {
     openDocumentPreview(currentSigningStudent);
 };
 
-window.openDocumentPreview = async function(studentInfo) {
-    // ถ้ายังไม่มีสถิติรายละเอียดประวัติวันขาด/สาย ให้หมุนโหลดสั้นๆ เพื่อดึงวันที่ย้อนหลังมาแสดง
-    if (!allStatsData) {
-        setLoader(true);
-        try {
-            await fetchStatsDataOnce();
-        } catch (e) {
-            console.warn("Could not fetch stats data for document:", e);
-        } finally {
-            setLoader(false);
-        }
-    }
-
-    const thaiMonths = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
-    
-    // คำนวณวันที่ออกหนังสือ:
-    // 1. ถ้ามีวันที่ล็อค/บันทึกไว้ใน studentInfo หรือใน Cache ให้ใช้วันที่นั้น
-    // 2. ถ้าไม่มี ให้ใช้วันที่ปัจจุบัน (today)
-    let formattedDate = "";
-    let targetDateStr = studentInfo.docDate || studentInfo.targetDate || studentInfo.date || studentInfo.createdAt;
-    if (!targetDateStr && studentInfo.backendKey && atRiskTeachersCache && atRiskTeachersCache[studentInfo.backendKey]) {
-        targetDateStr = atRiskTeachersCache[studentInfo.backendKey].docDate;
-    }
-    
-    if (targetDateStr) {
-        if (targetDateStr.includes('-')) {
-            const parts = targetDateStr.split('-');
-            if (parts.length === 3) {
-                const y = parseInt(parts[0], 10) + 543;
-                const m = parseInt(parts[1], 10) - 1;
-                const d = parseInt(parts[2], 10);
-                if (!isNaN(y) && !isNaN(m) && !isNaN(d) && thaiMonths[m]) {
-                    formattedDate = `${d} ${thaiMonths[m]} ${y}`;
-                }
-            }
-        } else {
-            formattedDate = targetDateStr;
-        }
-    }
-    
-    if (!formattedDate) {
-        const today = new Date();
-        formattedDate = `${today.getDate()} ${thaiMonths[today.getMonth()]} ${today.getFullYear() + 543}`;
-    }
-    
-    // ตรวจสอบหมายเลขครั้งที่ (noticeCount)
-    let noticeCount = extractNoticeCount(studentInfo.noticeCount || studentInfo.documentType || studentInfo.fullDocType, 1);
-    studentInfo.noticeCount = noticeCount;
-
 function formatThaiDateString(dateInput) {
     if (!dateInput) return "";
     const thaiMonths = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
     
     let str = String(dateInput).trim();
+    if (str.includes('T')) str = str.split('T')[0];
     let y, m, d;
     
     if (str.includes('-')) {
         const parts = str.split('-');
         if (parts.length === 3) {
-            y = parseInt(parts[0], 10);
-            m = parseInt(parts[1], 10) - 1;
-            d = parseInt(parts[2], 10);
+            if (parseInt(parts[0], 10) > 1000) {
+                y = parseInt(parts[0], 10);
+                m = parseInt(parts[1], 10) - 1;
+                d = parseInt(parts[2], 10);
+            } else {
+                d = parseInt(parts[0], 10);
+                m = parseInt(parts[1], 10) - 1;
+                y = parseInt(parts[2], 10);
+            }
+        }
+    } else if (str.includes('/')) {
+        const parts = str.split('/');
+        if (parts.length === 3) {
+            if (parseInt(parts[0], 10) > 1000) {
+                y = parseInt(parts[0], 10);
+                m = parseInt(parts[1], 10) - 1;
+                d = parseInt(parts[2], 10);
+            } else {
+                d = parseInt(parts[0], 10);
+                m = parseInt(parts[1], 10) - 1;
+                y = parseInt(parts[2], 10);
+            }
         }
     } else if (str.length === 8 && !isNaN(str)) {
         y = parseInt(str.substring(0, 4), 10);
@@ -4356,10 +4661,46 @@ function formatThaiDateString(dateInput) {
     }
     
     if (y && m !== undefined && !isNaN(m) && d && thaiMonths[m]) {
-        return `${d} ${thaiMonths[m]} ${y + 543}`;
+        const yearBE = y > 2400 ? y : y + 543;
+        return `${d} ${thaiMonths[m]} ${yearBE}`;
     }
     return str;
 }
+
+window.openDocumentPreview = async function(studentInfo) {
+    if (studentInfo) studentInfo.studentId = normalizeStudentId5(studentInfo.studentId);
+    // ถ้ายังไม่มีสถิติรายละเอียดประวัติวันขาด/สาย ให้หมุนโหลดสั้นๆ เพื่อดึงวันที่ย้อนหลังมาแสดง
+    if (!allStatsData) {
+        setLoader(true);
+        try {
+            await fetchStatsDataOnce();
+        } catch (e) {
+            console.warn("Could not fetch stats data for document:", e);
+        } finally {
+            setLoader(false);
+        }
+    }
+
+    const thaiMonths = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
+    
+    let formattedDate = "";
+    let targetDateStr = studentInfo.docDate || studentInfo.targetDate || studentInfo.date || studentInfo.createdAt;
+    if (!targetDateStr && studentInfo.backendKey && atRiskTeachersCache && atRiskTeachersCache[studentInfo.backendKey]) {
+        targetDateStr = atRiskTeachersCache[studentInfo.backendKey].docDate;
+    }
+    
+    if (targetDateStr) {
+        formattedDate = formatThaiDateString(targetDateStr);
+    }
+    
+    if (!formattedDate) {
+        const today = new Date();
+        formattedDate = `${today.getDate()} ${thaiMonths[today.getMonth()]} ${today.getFullYear() + 543}`;
+    }
+    
+    // ตรวจสอบหมายเลขครั้งที่ (noticeCount)
+    let noticeCount = extractNoticeCount(studentInfo.noticeCount || studentInfo.documentType || studentInfo.fullDocType, 1);
+    studentInfo.noticeCount = noticeCount;
 
     // ดึงวันที่ขาดและสายจาก allStatsData เรียงลำดับจากวันแรกสุดไปหาวันล่าสุด (Ascending)
     if (allStatsData && allStatsData.logs) {
@@ -4378,15 +4719,6 @@ function formatThaiDateString(dateInput) {
         studentInfo.allAbsentDates = allAbsentDates;
         studentInfo.allLateDates = allLateDates;
 
-        // แยกตามเกณฑ์ของโรงเรียน:
-        // ป.ค.8 (มาสาย):
-        // ครั้งที่ 1: สาย 3 ครั้ง -> แสดงวันที่สาย 3 วันแรก (วันที่ 1 ถึง 3)
-        // ครั้งที่ 2: สาย 5 ครั้ง -> แสดงวันที่สาย 5 วันแรก (วันที่ 1 ถึง 5)
-        // ครั้งที่ 3: สาย 8 ครั้งขึ้นไป -> แสดงวันที่สายครบทุกวัน
-        // ป.ค.9 (ขาดเรียน):
-        // ครั้งที่ 1: ขาด 3 วัน -> แสดงวันที่ขาด 3 วันแรก (วันที่ 1 ถึง 3)
-        // ครั้งที่ 2: ขาด 6 วัน -> แสดงวันที่ขาด 6 วันแรก (วันที่ 1 ถึง 6)
-        // ครั้งที่ 3: ขาด 9 วันขึ้นไป -> แสดงวันที่ขาดครบทุกวัน
         if (noticeCount === 1) {
             studentInfo.lateDates = allLateDates.slice(0, 3);
             studentInfo.absentDates = allAbsentDates.slice(0, 3);
@@ -4399,17 +4731,16 @@ function formatThaiDateString(dateInput) {
         }
     }
 
-    const actualDocTypeForSave = studentInfo.documentType || studentInfo.docType;
-
     const btnOpenSig = document.getElementById("btn-open-signature");
     const btnSaveSig = document.getElementById("btn-save-signature");
     
     if (btnOpenSig) btnOpenSig.style.display = "inline-flex";
-    if (btnSaveSig) btnSaveSig.style.display = "none";
+    if (btnSaveSig) btnSaveSig.style.display = studentInfo.tempSignature ? "inline-flex" : "none";
 
+    const safeSigSrc = getSafeImageSrc(studentInfo.tempSignature || studentInfo.parentSign || studentInfo.signatureBase64);
     let signatureHtml = "";
-    if (studentInfo.tempSignature || studentInfo.parentSign || studentInfo.signatureBase64) {
-        signatureHtml = `<img src="${studentInfo.tempSignature || studentInfo.parentSign || studentInfo.signatureBase64}" style="max-height: 80px;" alt="ลายเซ็นผู้ปกครอง"><br>`;
+    if (safeSigSrc) {
+        signatureHtml = `<img src="${escapeHtml(safeSigSrc)}" style="max-height: 80px;" alt="ลายเซ็นผู้ปกครอง"><br>`;
     } else {
         signatureHtml = `<div style="height: 80px;"></div>`;
     }
@@ -4438,7 +4769,7 @@ window.closeDocumentPreview = function() {
 };
 
 window.openSignatureFromPreview = function() {
-    openTeacherSignature('parent');
+    openTeacherSignature(null);
 };
 
 window.openTeacherModalFromPreview = function() {
@@ -4743,7 +5074,7 @@ window.saveDocumentData = async function() {
     setLoader(true);
     
     const actualDocTypeForSave = currentSigningStudent.fullDocType || currentSigningStudent.documentType || currentSigningStudent.docType;
-    const studentId = currentSigningStudent.studentId;
+    const studentId = normalizeStudentId5(currentSigningStudent.studentId);
     const sig = currentSigningStudent.tempSignature;
     
     let docType = currentSigningStudent.docType || '';
@@ -4791,11 +5122,25 @@ window.saveDocumentData = async function() {
             atRiskTeachersCache[`${studentId}|${docType}|${noticeCount}`] = atRiskTeachersCache[backendKey];
             atRiskTeachersCache[`${studentId}|${docType}_ครั้งที่${noticeCount}`] = atRiskTeachersCache[backendKey];
 
-            documentsData.push({
-                studentId: studentId,
-                documentType: `${docType}_ครั้งที่${noticeCount}`,
-                signatureBase64: uploadedSigUrl
-            });
+            currentSigningStudent.parentSign = uploadedSigUrl;
+            currentSigningStudent.signatureBase64 = uploadedSigUrl;
+            delete currentSigningStudent.tempSignature;
+
+            const docKey = `${docType}_ครั้งที่${noticeCount}`;
+            const existingDocIdx = documentsData.findIndex(d =>
+                normalizeStudentId5(d.studentId) === studentId &&
+                (d.documentType === docKey || d.documentType === actualDocTypeForSave)
+            );
+            if (existingDocIdx >= 0) {
+                documentsData[existingDocIdx].signatureBase64 = uploadedSigUrl;
+                documentsData[existingDocIdx].documentType = docKey;
+            } else {
+                documentsData.push({
+                    studentId: studentId,
+                    documentType: docKey,
+                    signatureBase64: uploadedSigUrl
+                });
+            }
             if (typeof renderAtRiskStudents === 'function') {
                 renderAtRiskStudents();
             }
@@ -4882,7 +5227,7 @@ window.exportDocumentToPdf = async function() {
         const canvas = await window.html2canvas(element, {
             scale: 2, // 2x scale คมชัดสูงมากสำหรับเอกสารราชการ
             useCORS: true,
-            allowTaint: true,
+            allowTaint: false,
             logging: false,
             backgroundColor: '#ffffff'
         });
@@ -4913,7 +5258,16 @@ window.exportDocumentToPdf = async function() {
         const canvasHeight = canvas.height;
         const imgHeightInMm = (canvasHeight * pageWidth) / canvasWidth;
         
-        pdf.addImage(imgData, 'JPEG', 0, 0, pageWidth, Math.min(imgHeightInMm, pageHeight), undefined, 'FAST');
+        let heightLeft = imgHeightInMm;
+        let position = 0;
+        pdf.addImage(imgData, 'JPEG', 0, position, pageWidth, imgHeightInMm, undefined, 'FAST');
+        heightLeft -= pageHeight;
+        while (heightLeft > 1.5) {
+            position -= pageHeight;
+            pdf.addPage();
+            pdf.addImage(imgData, 'JPEG', 0, position, pageWidth, imgHeightInMm, undefined, 'FAST');
+            heightLeft -= pageHeight;
+        }
         
         pdf.save(fileName);
         
@@ -4945,39 +5299,40 @@ window.tintAllSignatures = async function() {
         if (alt.includes('โลโก้') || img.src === (typeof SCHOOL_LOGO_BASE64 !== 'undefined' ? SCHOOL_LOGO_BASE64 : '')) {
             return Promise.resolve();
         }
-        if (img.src && img.src.startsWith('data:image')) {
+        if (img.src && (img.src.startsWith('data:image') || img.src.startsWith('https://'))) {
             return new Promise((resolve) => {
                 const tempImg = new Image();
                 tempImg.crossOrigin = "Anonymous";
                 tempImg.onload = function() {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = tempImg.width;
-                    canvas.height = tempImg.height;
-                    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-                    
-                    ctx.drawImage(tempImg, 0, 0);
-                    
-                    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                    const data = imageData.data;
-                    
-                    for (let i = 0; i < data.length; i += 4) {
-                        if (data[i + 3] > 0) {
-                            const r = data[i], g = data[i+1], b = data[i+2];
-                            const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
-                            // Change dark pixels to standard blue #0000FF
-                            if (luminance < 150) {
-                                data[i] = 0;
-                                data[i + 1] = 0;
-                                data[i + 2] = 255;
+                    try {
+                        const canvas = document.createElement('canvas');
+                        canvas.width = tempImg.width;
+                        canvas.height = tempImg.height;
+                        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                        ctx.drawImage(tempImg, 0, 0);
+                        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                        const data = imageData.data;
+                        
+                        for (let i = 0; i < data.length; i += 4) {
+                            if (data[i + 3] > 0) {
+                                const r = data[i], g = data[i+1], b = data[i+2];
+                                const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+                                if (luminance < 150) {
+                                    data[i] = 0;
+                                    data[i + 1] = 0;
+                                    data[i + 2] = 255;
+                                }
                             }
                         }
+                        ctx.putImageData(imageData, 0, 0);
+                        img.src = canvas.toDataURL('image/png');
+                    } catch (tintErr) {
+                        console.warn("Signature tint skipped:", tintErr);
+                    } finally {
+                        resolve();
                     }
-                    
-                    ctx.putImageData(imageData, 0, 0);
-                    img.src = canvas.toDataURL('image/png');
-                    resolve();
                 };
-                tempImg.onerror = resolve;
+                tempImg.onerror = () => resolve();
                 tempImg.src = img.src;
             });
         }
@@ -5067,6 +5422,8 @@ document.addEventListener("DOMContentLoaded", () => {
         if (sidebar) sidebar.classList.remove("active");
         if (startMenuBtn) startMenuBtn.classList.remove("active");
         if (sidebarBackdrop) sidebarBackdrop.style.display = "none";
+        const popup = document.getElementById("dock-popup-student-affairs");
+        if (popup) popup.style.display = "none";
     };
     
     const toggleStartMenu = () => {
@@ -5151,6 +5508,13 @@ document.addEventListener("DOMContentLoaded", () => {
             homeDateInput.onchange = (e) => {
                 window.switchCheckingDate(e.target.value);
             };
+            const homeDatePill = document.getElementById("home-date-pill");
+            if (homeDatePill) {
+                homeDatePill.onclick = () => {
+                    if (typeof homeDateInput.showPicker === 'function') homeDateInput.showPicker();
+                    else homeDateInput.click();
+                };
+            }
         }
     }
     
@@ -5164,10 +5528,11 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     
     document.getElementById("grade-filters").addEventListener("click", (e) => {
-        if (e.target.classList.contains("pill")) {
+        const pill = e.target.closest(".pill");
+        if (pill) {
             document.querySelectorAll("#grade-filters .pill").forEach(p => p.classList.remove("active"));
-            e.target.classList.add("active");
-            activeGradeFilter = e.target.getAttribute("data-grade");
+            pill.classList.add("active");
+            activeGradeFilter = pill.getAttribute("data-grade");
             renderRooms();
         }
     });
@@ -5218,10 +5583,18 @@ document.addEventListener("DOMContentLoaded", () => {
     
     document.querySelectorAll(".close-modal-trigger").forEach(trigger => {
         trigger.onclick = () => {
-            document.querySelectorAll(".modal-overlay").forEach(m => m.classList.remove("active"));
+            const parentModal = trigger.closest(".modal-overlay");
+            if (parentModal) {
+                parentModal.classList.remove("active");
+                if (parentModal.id === "modal-admin") {
+                    authenticatedAdminPin = null; // ล้างรหัสผ่านแอดมินเมื่อปิดโมดอลแอดมิน
+                }
+            } else {
+                document.querySelectorAll(".modal-overlay").forEach(m => m.classList.remove("active"));
+                authenticatedAdminPin = null;
+            }
             const dd = document.getElementById("misconduct-student-dropdown");
             if (dd) dd.classList.remove("active");
-            authenticatedAdminPin = null; // ล้างรหัสผ่านแอดมินเมื่อปิดโมดอลเพื่อความปลอดภัย
         };
     });
     
@@ -5239,6 +5612,8 @@ document.addEventListener("DOMContentLoaded", () => {
             
             if (tabId === "teachers") {
                 renderAdminTeachers();
+            } else if (tabId === "holidays") {
+                loadHolidaysInAdmin();
             }
         };
     });
@@ -5305,10 +5680,19 @@ document.addEventListener("DOMContentLoaded", () => {
             const db = getSupabase();
             if (db) {
                 try {
-                    await Promise.all([
+                    const [attDelRes, rcDelRes] = await Promise.all([
                         db.from('att').delete().neq('id', 0),
                         db.from('room_checks').delete().neq('date', '')
                     ]);
+                    if (attDelRes.error) throw attDelRes.error;
+                    if (rcDelRes.error) throw rcDelRes.error;
+
+                    allStatsData = null;
+                    accumulatedStatsMap = {};
+                    todayLogs = {};
+                    todayLogsDetails = {};
+                    isAtRiskDataLoaded = false;
+
                     showToast("ล้างประวัติเวลาเรียนทั้งหมดเรียบร้อยแล้ว ⚡");
                     document.getElementById("modal-admin").classList.remove("active");
                     await loadInitialData();
@@ -5413,10 +5797,14 @@ document.addEventListener("DOMContentLoaded", () => {
     updateUserSessionUI();
     loadInitialData();
 
-    // ซิงค์สถานะล็อกอิน/ล็อกเอาต์ข้ามแท็บกับหน้าระบบอื่นๆ (เช่น mental.html) แบบเรียลไทม์
+    // ซิงค์สถานะล็อกอิน/ล็อกเอาต์ข้ามแท็บกับหน้าระบบอื่นๆ และรีเฟรชวันที่อัตโนมัติเมื่อขึ้นวันใหม่
+    let lastAutoTodayDate = getLocalDateString();
     const syncIndexSessionState = () => {
         const saved = window.SBWK_SESSION ? window.SBWK_SESSION.getUser() : null;
-        loggedInUser = saved;
+        loggedInUser = saved ? { ...saved, role: normalizeRoleUpper(saved.role) || 'TEACHER' } : null;
+        if (!loggedInUser) {
+            authenticatedAdminPin = null;
+        }
         const loginSec = document.getElementById("login-section");
         const mainApp = document.getElementById("main-app");
         if (saved) {
@@ -5427,6 +5815,15 @@ document.addEventListener("DOMContentLoaded", () => {
             if (mainApp) mainApp.classList.add("hidden");
         }
         if (typeof updateUserSessionUI === "function") updateUserSessionUI();
+
+        const realToday = getLocalDateString();
+        if (realToday !== lastAutoTodayDate) {
+            const wasViewingAutoToday = (currentCheckingDate === lastAutoTodayDate);
+            lastAutoTodayDate = realToday;
+            if (wasViewingAutoToday && typeof window.switchCheckingDate === "function") {
+                window.switchCheckingDate(realToday);
+            }
+        }
     };
 
     window.addEventListener("storage", (e) => {
@@ -5485,6 +5882,7 @@ function showSummaryTooltip(titleHtml, items, cardElement) {
     const modal = document.getElementById("summary-folder-modal");
     const titleContainer = document.getElementById("summary-folder-title");
     const list = document.getElementById("summary-folder-list");
+    if (!modal || !titleContainer || !list) return;
     
     // Clear previous title
     titleContainer.innerHTML = "";
@@ -5501,8 +5899,7 @@ function showSummaryTooltip(titleHtml, items, cardElement) {
         
         titleContainer.appendChild(clonedCard);
     } else {
-        // Fallback just in case
-        titleContainer.innerHTML = `<h4 style="margin:0;font-size:18px;color:#1e293b;">${titleHtml}</h4>`;
+        titleContainer.innerHTML = `<h4 style="margin:0;font-size:18px;color:#1e293b;">${escapeHtml(titleHtml)}</h4>`;
     }
     
     list.innerHTML = "";
@@ -5570,44 +5967,36 @@ function hideSummaryTooltip() {
 
 window.renderRoomSpecificStats = function() {
     const tbody = document.getElementById('room-stats-tbody');
-    if (!tbody) return;
+    if (!tbody || !selectedRoom) return;
     if (!allStatsData || !allStatsData.logs) {
+        if (tbody.dataset.statsFetching === '1') return;
+        tbody.dataset.statsFetching = '1';
         tbody.innerHTML = '<tr><td colspan="8" class="txt-center">กำลังโหลดข้อมูล...</td></tr>';
-        fetchAndRenderStats().then(() => {
-            if(document.getElementById('room-tab-stats').style.display !== 'none') renderRoomSpecificStats();
+        fetchStatsDataOnce(true).then(() => {
+            tbody.dataset.statsFetching = '0';
+            if (document.getElementById('room-tab-stats')?.style.display !== 'none') {
+                renderRoomSpecificStats();
+            }
+        }).catch(() => {
+            tbody.dataset.statsFetching = '0';
+            tbody.innerHTML = '<tr><td colspan="8" class="txt-center" style="color: var(--color-absent);">ไม่สามารถโหลดสถิติได้ กรุณาลองใหม่</td></tr>';
         });
         return;
     }
-    
-    const logs = allStatsData.logs;
-    let cumulativeStudentStats = {};
-    
-    logs.forEach(log => {
-        if (log.room === `${selectedRoom.grade}/${selectedRoom.room}`) {
-            let st = translateAbbreviationToStatus(log.status);
-            let sid = log.studentId;
-            
-            if (!cumulativeStudentStats[sid]) {
-                cumulativeStudentStats[sid] = { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: 0 };
-            }
-            if (st === 'มา') cumulativeStudentStats[sid].Present++;
-            else if (st === 'ลา') cumulativeStudentStats[sid].Leave++;
-            else if (st === 'ขาด') cumulativeStudentStats[sid].Absent++;
-            else if (st === 'สาย') cumulativeStudentStats[sid].Late++;
-            else if (st === 'โดด') cumulativeStudentStats[sid].Cut++;
-            cumulativeStudentStats[sid].Total++;
-        }
-    });
-    
-    let roomStudents = students.filter(s => s.grade === selectedRoom.grade && s.room === selectedRoom.room && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0);
+
+    const targetRoom = `${selectedRoom.grade}/${selectedRoom.room}`;
+    const countsMap = computeStudentAttendanceCounts(allStatsData.logs, targetRoom, "ALL");
+    let roomStudents = students
+        .filter(s => s.grade === selectedRoom.grade && s.room === selectedRoom.room && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0)
+        .sort((a, b) => (Number(a.no) || 0) - (Number(b.no) || 0));
     
     const summaryContainer = document.getElementById('room-tab-stats-summary');
     if (summaryContainer) {
         const atRiskStudents = [];
         roomStudents.forEach(st => {
             let sid = st.studentId;
-            let a = cumulativeStudentStats[sid] ? cumulativeStudentStats[sid].Absent : 0;
-            let s = cumulativeStudentStats[sid] ? cumulativeStudentStats[sid].Late : 0;
+            let a = countsMap[sid] ? countsMap[sid].Absent : 0;
+            let s = countsMap[sid] ? countsMap[sid].Late : 0;
             if (a >= 3 || s >= 3) {
                 atRiskStudents.push({ ...st, absent: a, late: s });
             }
@@ -5626,8 +6015,8 @@ window.renderRoomSpecificStats = function() {
                 if (st.absent >= 3 && st.late >= 3) badge = `<span style="background: #fee2e2; color: #b91c1c; padding: 2px 6px; border-radius: 6px; font-size: 11px; margin-left: 5px; font-weight: bold;">ขาดสะสม ${st.absent} | สายสะสม ${st.late}</span>`;
                 else if (st.absent >= 3) badge = `<span style="background: #fee2e2; color: #b91c1c; padding: 2px 6px; border-radius: 6px; font-size: 11px; margin-left: 5px; font-weight: bold;">ขาดสะสม ${st.absent}</span>`;
                 else if (st.late >= 3) badge = `<span style="background: #ffedd5; color: #c2410c; padding: 2px 6px; border-radius: 6px; font-size: 11px; margin-left: 5px; font-weight: bold;">สายสะสม ${st.late}</span>`;
-                return `<div onclick="if(typeof jumpToTracking === 'function') jumpToTracking('${selectedRoom.grade}/${selectedRoom.room}');" style="background: white; border: 1px solid #e2e8f0; border-radius: 20px; padding: 6px 14px; font-size: 13px; display: inline-flex; align-items: center; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,0.04); transition: all 0.2s;">
-                    <i class="fa-solid fa-user" style="color: #64748b; margin-right: 6px;"></i> ${st.fullName} ${badge}
+                return `<div data-room="${escapeHtml(targetRoom)}" onclick="if(typeof jumpToTracking === 'function') jumpToTracking(this.dataset.room);" style="background: white; border: 1px solid #e2e8f0; border-radius: 20px; padding: 6px 14px; font-size: 13px; display: inline-flex; align-items: center; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,0.04); transition: all 0.2s;">
+                    <i class="fa-solid fa-user" style="color: #64748b; margin-right: 6px;"></i> ${escapeHtml(st.fullName)} ${badge}
                 </div>`;
             }).join('');
             
@@ -5653,12 +6042,13 @@ window.renderRoomSpecificStats = function() {
     tbody.innerHTML = '';
     roomStudents.forEach(st => {
         let sid = st.studentId;
-        let p = cumulativeStudentStats[sid] ? cumulativeStudentStats[sid].Present : 0;
-        let l = cumulativeStudentStats[sid] ? cumulativeStudentStats[sid].Leave : 0;
-        let a = cumulativeStudentStats[sid] ? cumulativeStudentStats[sid].Absent : 0;
-        let s = cumulativeStudentStats[sid] ? cumulativeStudentStats[sid].Late : 0;
-        let c = cumulativeStudentStats[sid] ? cumulativeStudentStats[sid].Cut : 0;
-        let t = cumulativeStudentStats[sid] ? cumulativeStudentStats[sid].Total : 0;
+        let stats = countsMap[sid] || { Present: 0, Leave: 0, Absent: 0, Late: 0, Cut: 0, Total: 0 };
+        let p = stats.Present;
+        let l = stats.Leave;
+        let a = stats.Absent;
+        let s = stats.Late;
+        let c = stats.Cut;
+        let t = stats.Total;
         
         let isAtRisk = (a >= 3 || s >= 3);
         let nameIcon = isAtRisk ? '<i class="fa-solid fa-triangle-exclamation" style="color: #ef4444; margin-right: 6px;"></i>' : '';
@@ -5668,17 +6058,18 @@ window.renderRoomSpecificStats = function() {
         let percentColor = percent >= 80 ? 'var(--color-present)' : (percent >= 60 ? 'var(--color-late)' : 'var(--color-absent)');
 
         let row = document.createElement('tr');
+        const safeNo = escapeHtml(st.no);
+        const safeFullName = escapeHtml(st.fullName);
         if (isAtRisk) {
             row.style.backgroundColor = '#fef2f2';
             row.style.cursor = 'pointer';
             row.title = 'คลิกเพื่อติดตามนักเรียน (ขาดสะสม ' + a + ' / สายสะสม ' + s + ')';
-            row.onclick = () => { if(typeof jumpToTracking === 'function') jumpToTracking(`${selectedRoom.grade}/${selectedRoom.room}`); };
+            row.onclick = () => { if (typeof jumpToTracking === 'function') jumpToTracking(targetRoom); };
             
-            let td1 = `<td class="txt-center" style="border-left: 4px solid #ef4444; vertical-align: middle;">${st.no}</td>`;
             row.innerHTML = `
-                ${td1}
+                <td class="txt-center" style="border-left: 4px solid #ef4444; vertical-align: middle;">${safeNo}</td>
                 <td style="padding: 10px 15px;">
-                    <div style="color: #b91c1c; font-weight: 500; margin-bottom: 6px;">${nameIcon}${st.fullName} <span style="font-size: 11px; font-weight: normal; color: #ef4444;">(สะสม: ข.${a} ส.${s})</span></div>
+                    <div style="color: #b91c1c; font-weight: 500; margin-bottom: 6px;">${nameIcon}${safeFullName} <span style="font-size: 11px; font-weight: normal; color: #ef4444;">(สะสม: ข.${a} ส.${s})</span></div>
                     <div class="mobile-only-flex" style="gap: 12px; font-size: 12px; font-weight: 600;">
                         <span style="color:var(--color-present);">ม.${p}</span>
                         <span style="color:var(--color-leave);">ล.${l}</span>
@@ -5696,9 +6087,9 @@ window.renderRoomSpecificStats = function() {
             `;
         } else {
             row.innerHTML = `
-                <td class="txt-center" style="vertical-align: middle;">${st.no}</td>
+                <td class="txt-center" style="vertical-align: middle;">${safeNo}</td>
                 <td style="padding: 10px 15px;">
-                    <div style="font-weight: 500; margin-bottom: 6px;">${st.fullName}</div>
+                    <div style="font-weight: 500; margin-bottom: 6px;">${safeFullName}</div>
                     <div class="mobile-only-flex" style="gap: 12px; font-size: 12px; font-weight: 600;">
                         <span style="color:var(--color-present);">ม.${p}</span>
                         <span style="color:var(--color-leave);">ล.${l}</span>
@@ -5722,13 +6113,20 @@ window.renderRoomSpecificStats = function() {
 
 function renderRoomSpecificSchedule() {
     const table = document.getElementById('room-daily-grid-table');
-    if (!table) return;
+    if (!table || !selectedRoom) return;
+    const topScrollContainer = document.getElementById('room-daily-top-scroll-container');
     
     if (!allStatsData || !allStatsData.logs || !allStatsData.dates) {
+        if (table.dataset.schedFetching === '1') return;
+        table.dataset.schedFetching = '1';
         table.innerHTML = '<tr><td style="padding: 30px; text-align: center; color: var(--text-muted);">กำลังโหลดข้อมูล...</td></tr>';
         if (typeof fetchStatsDataOnce === 'function') {
-            fetchStatsDataOnce().then(() => {
-                if(document.getElementById('room-tab-schedule').style.display !== 'none') renderRoomSpecificSchedule();
+            fetchStatsDataOnce(true).then(() => {
+                table.dataset.schedFetching = '0';
+                if (document.getElementById('room-tab-schedule')?.style.display !== 'none') renderRoomSpecificSchedule();
+            }).catch(() => {
+                table.dataset.schedFetching = '0';
+                table.innerHTML = '<tr><td style="padding: 30px; text-align: center; color: var(--color-absent);">ไม่สามารถโหลดตารางได้ กรุณาลองใหม่</td></tr>';
             });
         }
         return;
@@ -5737,7 +6135,19 @@ function renderRoomSpecificSchedule() {
     const targetRoom = `${selectedRoom.grade}/${selectedRoom.room}`;
     
     table.innerHTML = "";
-    const sortedDates = allStatsData.dates.sort();
+    const roomActivityDates = new Set();
+    if (allStatsData.roomChecks) {
+        allStatsData.roomChecks.forEach(entry => {
+            const sepIdx = entry.indexOf('_');
+            if (sepIdx > 0 && entry.substring(sepIdx + 1) === targetRoom) {
+                roomActivityDates.add(entry.substring(0, sepIdx));
+            }
+        });
+    }
+    (allStatsData.logs || []).forEach(log => {
+        if (log.room === targetRoom && log.date) roomActivityDates.add(log.date);
+    });
+    const sortedDates = Array.from(roomActivityDates).sort();
     
     let roomStudents = students
         .filter(s => `${s.grade}/${s.room}` === targetRoom && String(s.status || '').trim() !== 'ออก' && Number(s.no) !== 99 && s.fullName && s.fullName.trim().length > 0)
@@ -5745,6 +6155,13 @@ function renderRoomSpecificSchedule() {
     
     if (roomStudents.length === 0) {
         table.innerHTML = '<tr><td style="padding: 30px; color: var(--text-muted);">ไม่มีรายชื่อนักเรียนในห้องนี้</td></tr>';
+        if (topScrollContainer) topScrollContainer.style.display = 'none';
+        return;
+    }
+
+    if (sortedDates.length === 0) {
+        table.innerHTML = '<tr><td style="padding: 30px; color: var(--text-muted);">ยังไม่มีประวัติการเช็คชื่อของห้องนี้</td></tr>';
+        if (topScrollContainer) topScrollContainer.style.display = 'none';
         return;
     }
     
@@ -5755,10 +6172,11 @@ function renderRoomSpecificSchedule() {
     `;
     sortedDates.forEach(date => {
         const parts = date.split("-");
-        const y = parseInt(parts[0], 10) + 543;
+        const rawY = parseInt(parts[0], 10);
+        const y = !isNaN(rawY) ? (rawY > 2400 ? rawY : rawY + 543) : parts[0];
         const m = parseInt(parts[1], 10) - 1;
         const d = parseInt(parts[2], 10);
-        const displayDate = `${d}<br>${thaiMonths[m]}<br>${y.toString().substring(2)}`;
+        const displayDate = `${d}<br>${thaiMonths[m] || parts[1]}<br>${String(y).slice(-2)}`;
         headerHtml += `<th style="text-align: center; vertical-align: middle; line-height: 1.2; font-size: 11px;">${displayDate}</th>`;
     });
     headerHtml += "</tr>";
@@ -5773,7 +6191,7 @@ function renderRoomSpecificSchedule() {
     let bodyHtml = "";
     roomStudents.forEach(s => {
         bodyHtml += `<tr>
-            <td class="col-student-name">${s.no}. ${s.fullName}</td>
+            <td class="col-student-name">${escapeHtml(s.no)}. ${escapeHtml(s.fullName)}</td>
         `;
         
         const roomChecksSet = (allStatsData && allStatsData.roomChecks) ? allStatsData.roomChecks : new Set();
@@ -5823,25 +6241,18 @@ window.openExemptionModal = function(targetStudentId) {
     if (authenticatedAdminPin) {
         currentRole = "ADMIN";
     } else if (loggedInUser) {
-        currentRole = loggedInUser.role;
+        currentRole = normalizeRoleUpper(loggedInUser.role);
     }
     
     if (currentRole === "ADMIN" || currentRole === "STUDENT_AFFAIRS" || currentRole === "กิจการนักเรียน") {
         openExemptionModalInner(targetStudentId);
-    } else if (currentRole) {
-        if (typeof showToast === 'function') {
-            showToast("คุณไม่มีสิทธิ์ในการดำเนินรายการนี้ (เฉพาะแอดมินหรือฝ่ายกิจการฯ เท่านั้น)", "error");
-        } else {
-            alert("คุณไม่มีสิทธิ์ในการดำเนินรายการนี้");
-        }
     } else {
+        // ให้สลับรหัสผู้มีสิทธิ์ได้ทันทีโดยไม่ต้องออกจากระบบก่อน
         requestLogin("STUDENT_AFFAIRS_ONLY", (pin, name, role) => {
-            if (role === "ADMIN" || role === "STUDENT_AFFAIRS" || role === "กิจการนักเรียน") {
+            if (isRoleAuthorizedFor(role, "STUDENT_AFFAIRS_ONLY")) {
                 openExemptionModalInner(targetStudentId);
             } else {
-                if (typeof showToast === 'function') {
-                    showToast("คุณไม่มีสิทธิ์ในการดำเนินรายการนี้ (เฉพาะแอดมินหรือฝ่ายกิจการฯ เท่านั้น)", "error");
-                }
+                showToast("คุณไม่มีสิทธิ์ในการดำเนินรายการนี้ (เฉพาะแอดมินหรือฝ่ายกิจการฯ เท่านั้น)", "error");
             }
         });
     }
@@ -5856,6 +6267,7 @@ function openExemptionModalInner(targetStudentId) {
         let optionsHtml = '<option value="">-- เลือกรายชื่อนักเรียน --</option>';
         if (students && students.length > 0) {
             const atRiskStudents = students.filter(s => {
+                if (String(s.status || '').trim() === 'ออก' || Number(s.no) === 99) return false;
                 const acc = (accumulatedStatsMap && accumulatedStatsMap[s.studentId]) ? accumulatedStatsMap[s.studentId] : {};
                 let absent = acc.absent || 0;
                 let late = acc.late || 0;
@@ -5877,10 +6289,10 @@ function openExemptionModalInner(targetStudentId) {
                 return a.studentId.localeCompare(b.studentId);
             });
 
-            optionsHtml += atRiskStudents.map(st => `<option value="${st.studentId}">${st.grade}/${st.room} - ${st.fullName}</option>`).join("");
+            optionsHtml += atRiskStudents.map(st => `<option value="${escapeHtml(st.studentId)}">${escapeHtml(st.grade)}/${escapeHtml(st.room)} - ${escapeHtml(st.fullName)}</option>`).join("");
         }
         studentSelect.innerHTML = optionsHtml;
-        if (targetStudentId) studentSelect.value = targetStudentId;
+        if (targetStudentId) studentSelect.value = normalizeStudentId5(targetStudentId);
     }
     
     renderActiveExemptionsInModal();
@@ -5911,12 +6323,12 @@ function renderActiveExemptionsInModal() {
         row.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 13px;";
         row.innerHTML = `
             <div style="display: flex; flex-direction: column; gap: 2px; overflow: hidden; min-width: 0; flex: 1; padding-right: 8px;">
-                <div style="font-weight: 700; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${stRoom} ${stName}</div>
+                <div style="font-weight: 700; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(stRoom)} ${escapeHtml(stName)}</div>
                 <div style="font-size: 11px; color: #047857; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                    <i class="fa-solid fa-user-shield"></i> <strong>ผ่อนผัน (${item.type || 'ทั้งหมด'}):</strong> ${item.reason || '-'}
+                    <i class="fa-solid fa-user-shield"></i> <strong>ผ่อนผัน (${escapeHtml(item.type || 'ทั้งหมด')}):</strong> ${escapeHtml(item.reason || '-')}
                 </div>
             </div>
-            <button onclick="deleteExemptionRecord('${stId}')" class="btn btn-sm btn-danger" style="background: #ef4444; border: none; color: #fff; font-size: 11px; padding: 4px 10px; border-radius: 6px; flex-shrink: 0; font-weight: 600; cursor: pointer;" title="ยกเลิกการผ่อนผัน">
+            <button data-sid="${escapeHtml(stId)}" onclick="deleteExemptionRecord(this.dataset.sid)" class="btn btn-sm btn-danger" style="background: #ef4444; border: none; color: #fff; font-size: 11px; padding: 4px 10px; border-radius: 6px; flex-shrink: 0; font-weight: 600; cursor: pointer;" title="ยกเลิกการผ่อนผัน">
                 <i class="fa-solid fa-trash-can"></i> ลบ
             </button>
         `;
@@ -5938,14 +6350,15 @@ window.saveExemptionRecord = async function() {
         return;
     }
     
-    const studentId = studentSelect.value;
+    const studentId = normalizeStudentId5(studentSelect.value);
     const type = typeSelect ? typeSelect.value : "ทั้งหมด";
     const reason = reasonInput ? reasonInput.value.trim() : "";
     
-    executeSaveExemption(studentId, type, reason);
+    await executeSaveExemption(studentId, type, reason);
 };
 
 async function executeSaveExemption(studentId, type, reason) {
+    studentId = normalizeStudentId5(studentId);
     const studentObj = students.find(s => s.studentId === studentId) || {};
     const studentName = studentObj.fullName || "";
     const gradeRoom = studentObj.grade ? `${studentObj.grade}/${studentObj.room}` : "";
@@ -5954,7 +6367,8 @@ async function executeSaveExemption(studentId, type, reason) {
     const db = getSupabase();
     if (db) {
         try {
-            await db.from('exm').delete().eq('student_id', studentId);
+            const { error: delErr } = await db.from('exm').delete().eq('student_id', studentId);
+            if (delErr) throw delErr;
             const { error: dbErr } = await db.from('exm').upsert({
                 student_id: studentId,
                 type: type,
@@ -5963,8 +6377,8 @@ async function executeSaveExemption(studentId, type, reason) {
             if (dbErr) throw dbErr;
             showToast("บันทึกข้อมูลการผ่อนผันเรียบร้อยแล้ว!", "success");
             if (!exemptionsCache) exemptionsCache = {};
-            const localToday = typeof window.getLocalDateString === 'function' ? window.getLocalDateString() : new Date().toISOString().split('T')[0];
-            exemptionsCache[studentId] = { studentId, studentName, fullName: studentName, gradeRoom, type, reason, date: localToday };
+            const localToday = getLocalDateString();
+            exemptionsCache[studentId] = { studentId, studentName, fullName: studentName, gradeRoom, type, types: [type], reason, date: localToday };
             renderActiveExemptionsInModal();
             renderAtRiskStudents();
         } catch (err) {
@@ -5979,6 +6393,7 @@ async function executeSaveExemption(studentId, type, reason) {
 }
 
 window.deleteExemptionRecord = async function(studentId) {
+    studentId = normalizeStudentId5(studentId);
     if (!confirm("คุณต้องการยกเลิกรายการผ่อนผันของนักเรียนคนนี้ใช่หรือไม่?")) return;
     
     let currentRole = null;
@@ -5998,6 +6413,7 @@ window.deleteExemptionRecord = async function(studentId) {
 };
 
 async function executeDeleteExemption(studentId) {
+    studentId = normalizeStudentId5(studentId);
     setLoader(true);
     const db = getSupabase();
     if (db) {
@@ -6023,6 +6439,7 @@ function formatThaiShortDate(dateStr) {
     if (!dateStr) return "-";
     const thMonths = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
     let str = String(dateStr).trim();
+    if (str.includes('T')) str = str.split('T')[0];
     let y, m, d;
     
     if (str.includes('-')) {
@@ -6051,6 +6468,7 @@ window.openExemptionDetailModal = function(studentId) {
     if (!body || !modal) return;
     
     try {
+        studentId = normalizeStudentId5(studentId);
         const ex = (exemptionsCache && exemptionsCache[studentId]) ? exemptionsCache[studentId] : {};
         const studentObj = students.find(s => s.studentId === studentId) || {};
         const fullName = studentObj.fullName || ex.studentName || studentId;
@@ -6093,24 +6511,18 @@ window.openExemptionDetailModal = function(studentId) {
                 const item = doc.item;
                 const docDateText = item.docDate ? formatThaiShortDate(item.docDate) : '-';
                 
-                const safeStudentId = String(studentId).replace(/'/g, "\\'");
-                const safeFullName = String(fullName).replace(/'/g, "\\'");
-                const safeGradeRoom = String(gradeRoom).replace(/'/g, "\\'");
-                const safeDocType = String(doc.docType).replace(/'/g, "\\'");
-                const safeFullDocType = String(doc.fullDocType).replace(/'/g, "\\'");
-                
                 return `
                     <div style="display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: 10px 12px; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; gap: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.03); flex-wrap: wrap;">
                         <div style="display: flex; flex-direction: column; gap: 2px; flex: 1 1 130px; min-width: 0;">
                             <div style="font-weight: 700; color: #1e293b; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px;">
                                 <i class="fa-solid fa-file-contract" style="color: #3b82f6; flex-shrink: 0;"></i>
-                                <span>เอกสาร ${doc.docType} (${doc.countStr})</span>
+                                <span>เอกสาร ${escapeHtml(doc.docType)} (${escapeHtml(doc.countStr)})</span>
                             </div>
                             <div style="font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                                <i class="fa-regular fa-calendar-check" style="color: #10b981;"></i> วันที่ออก: ${docDateText}
+                                <i class="fa-regular fa-calendar-check" style="color: #10b981;"></i> วันที่ออก: ${escapeHtml(docDateText)}
                             </div>
                         </div>
-                        <button class="btn btn-outline" onclick="closeExemptionDetailModal(); openPreviewDirectly('${safeStudentId}', '${safeFullName}', '${safeGradeRoom}', '${safeDocType}', '${safeFullDocType}');" style="height: 34px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 600; flex: 0 0 auto; color: #2563eb; border-color: #bfdbfe; background: #eff6ff; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap;">
+                        <button class="btn btn-outline" data-sid="${escapeHtml(studentId)}" data-name="${escapeHtml(fullName)}" data-room="${escapeHtml(gradeRoom)}" data-doctype="${escapeHtml(doc.docType)}" data-fulldoc="${escapeHtml(doc.fullDocType)}" onclick="closeExemptionDetailModal(); openPreviewDirectly(this.dataset.sid, this.dataset.name, this.dataset.room, this.dataset.doctype, this.dataset.fulldoc);" style="height: 34px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 600; flex: 0 0 auto; color: #2563eb; border-color: #bfdbfe; background: #eff6ff; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap;">
                             <i class="fa-solid fa-eye"></i> เปิดดูเอกสาร
                         </button>
                     </div>
@@ -6128,15 +6540,15 @@ window.openExemptionDetailModal = function(studentId) {
                         <i class="fa-solid fa-user-check"></i>
                     </div>
                     <div>
-                        <h4 style="margin: 0; font-size: 15px; font-weight: 700; color: #065f46;">${gradeRoom} ${fullName}</h4>
-                        <span style="font-size: 11px; color: #047857;">รหัสนักเรียน: ${studentId}</span>
+                        <h4 style="margin: 0; font-size: 15px; font-weight: 700; color: #065f46;">${escapeHtml(gradeRoom)} ${escapeHtml(fullName)}</h4>
+                        <span style="font-size: 11px; color: #047857;">รหัสนักเรียน: ${escapeHtml(studentId)}</span>
                     </div>
                 </div>
                 
                 <div style="background: rgba(255, 255, 255, 0.75); border-radius: 8px; padding: 10px; margin-top: 8px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; color: #064e3b;">
-                    <div><strong>ประเภทการผ่อนผัน:</strong> ผ่อนผัน${ex.type || 'ทั้งหมด'}</div>
-                    <div><strong>เหตุผลการผ่อนผัน:</strong> ${ex.reason || 'ผ่านการอนุมัติผ่อนผันการติดตามเรียบร้อยแล้ว'}</div>
-                    ${dateDisplay ? `<div><strong>วันที่บันทึกผ่อนผัน:</strong> ${dateDisplay}</div>` : ''}
+                    <div><strong>ประเภทการผ่อนผัน:</strong> ผ่อนผัน${escapeHtml(ex.type || 'ทั้งหมด')}</div>
+                    <div><strong>เหตุผลการผ่อนผัน:</strong> ${escapeHtml(ex.reason || 'ผ่านการอนุมัติผ่อนผันการติดตามเรียบร้อยแล้ว')}</div>
+                    ${dateDisplay ? `<div><strong>วันที่บันทึกผ่อนผัน:</strong> ${escapeHtml(dateDisplay)}</div>` : ''}
                 </div>
             </div>
             
